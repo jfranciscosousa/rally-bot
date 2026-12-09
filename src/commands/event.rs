@@ -6,9 +6,9 @@ use chrono_tz::Tz;
 use poise::Modal;
 use serenity::{
     all::{
-        AutoArchiveDuration, ButtonStyle, ChannelId, Context, CreateButton,
-        CreateInteractionResponse, CreateInteractionResponseMessage, CreateMessage, CreateThread,
-        EditInteractionResponse, GuildId, InteractionId, ModalInteraction, UserId,
+        ButtonStyle, ChannelId, Context, CreateButton, CreateInteractionResponse,
+        CreateInteractionResponseMessage, CreateMessage, EditInteractionResponse, GuildId,
+        InteractionId, ModalInteraction, UserId,
     },
     collector::ModalInteractionCollector,
     futures::StreamExt as _,
@@ -22,7 +22,7 @@ use crate::{
         settings,
     },
     interactions::ComponentId,
-    render,
+    render, scheduler,
     timeparse::{self, TimeParseError},
 };
 
@@ -250,34 +250,18 @@ async fn publish_event(ctx: &Context, data: &Data, event: &Event) -> Result<Stri
         .await
         .context("Could not post the event message")?;
 
-    let thread_name: String = event.title.chars().take(100).collect();
-    let thread = CreateThread::new(thread_name).auto_archive_duration(AutoArchiveDuration::OneWeek);
-    let thread_id = match event
-        .channel_id
-        .create_thread_from_message(ctx, message.id, thread)
-        .await
-    {
-        Ok(thread) => Some(thread.id),
-        Err(error) => {
-            tracing::warn!(event_id = event.id, %error, "Could not create the event thread");
-            None
-        }
-    };
-    if let Err(error) = events::set_discord_ids(&data.pool, event.id, message.id, thread_id).await {
-        if let Some(thread_id) = thread_id
-            && let Err(error) = thread_id.delete(ctx).await
-        {
-            tracing::error!(event_id = event.id, %thread_id, %error, "Could not delete the event thread");
-        }
+    if let Err(error) = events::set_discord_ids(&data.pool, event.id, message.id, None).await {
         if let Err(error) = event.channel_id.delete_message(ctx, message.id).await {
             tracing::error!(event_id = event.id, message_id = %message.id, %error, "Could not delete the event message");
         }
-        return Err(Error::new(error).context("Could not save the event message and thread IDs"));
+        return Err(Error::new(error).context("Could not save the event message ID"));
     }
-    if let Some(thread_id) = thread_id
-        && let Err(error) = thread_id.add_thread_member(ctx, event.creator_id).await
+    if let Err(error) = scheduler::setup_thread(&data.pool, &*ctx.http, event.id).await {
+        tracing::warn!(event_id = event.id, %error, "Could not set up the event thread");
+    } else if let Err(error) =
+        scheduler::post_thread_controls(&data.pool, &*ctx.http, event.id).await
     {
-        tracing::warn!(event_id = event.id, %thread_id, %error, "Could not add the creator to the thread");
+        tracing::warn!(event_id = event.id, %error, "Could not post the thread controls");
     }
 
     Ok(message.id.link(event.channel_id, Some(event.guild_id)))

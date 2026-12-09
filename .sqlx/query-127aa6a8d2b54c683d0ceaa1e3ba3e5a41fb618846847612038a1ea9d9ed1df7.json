@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM events\n           WHERE thread_id IS NOT NULL AND message_id IS NOT NULL\n             AND thread_controls_message_id IS NULL AND status = 'scheduled'\n             AND starts_at + coalesce(duration_minutes, 0) * interval '1 minute' > $1\n           ORDER BY updated_at, id\n           LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "127aa6a8d2b54c683d0ceaa1e3ba3e5a41fb618846847612038a1ea9d9ed1df7"
+}

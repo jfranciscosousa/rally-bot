@@ -106,6 +106,7 @@ mod tests {
                 channel_id: ChannelId::new(34),
                 message_id: Some(MessageId::new(56)),
                 thread_id: None,
+                thread_controls_message_id: None,
                 creator_id: UserId::new(78),
                 title: title.to_owned(),
                 description: None,

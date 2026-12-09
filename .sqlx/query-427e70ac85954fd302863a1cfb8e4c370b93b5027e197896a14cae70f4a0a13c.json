@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT thread_id AS \"thread_id!\" FROM events\n           WHERE id = $1 AND thread_id IS NOT NULL AND message_id IS NOT NULL\n             AND thread_controls_message_id IS NULL AND status = 'scheduled'\n           FOR UPDATE SKIP LOCKED",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "thread_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "thread_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "427e70ac85954fd302863a1cfb8e4c370b93b5027e197896a14cae70f4a0a13c"
+}

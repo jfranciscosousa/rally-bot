@@ -65,9 +65,9 @@ A lean Rust Discord bot for one friend group. It creates events, tracks RSVPs, a
 1. Modal submit: parse **When** in the selected timezone. Reject a parse failure or a date in the past with an ephemeral error and a **Try again** button. The button reopens the modal with the previous input filled in. The input is held in memory for 15 minutes, keyed by user.
 2. Insert the event row.
 3. Post the embed and the buttons in the events channel.
-4. Create a public thread from that message. Thread name: the event title. Auto-archive: 7 days.
-5. Store `message_id` and `thread_id`. Add the creator to the thread and RSVP the creator as Going.
-6. If step 3 fails, delete the row and report the error. If step 4 fails, keep the event, log the error, and retry the thread creation from the scheduler.
+4. Post a second message: `Thread about event <title>`. Create a public thread from this message. Use the event title as the thread name and set auto-archive to 7 days.
+5. Post the RSVP and Manage buttons in the thread. Add the creator to the thread and RSVP the creator as Going.
+6. If the event post fails, delete the event row and report the error. If thread setup fails, keep the event and retry setup from the scheduler. Reuse the starter message if it already exists.
 
 ### Embed
 
@@ -79,7 +79,7 @@ A lean Rust Discord bot for one friend group. It creates events, tracks RSVPs, a
 ### RSVP
 
 - Button custom ID: `rsvp:{event_id}:{going|maybe|no}`.
-- Upsert the RSVP. Respond with `UpdateMessage` so the embed changes in the same interaction call (no separate edit request).
+- Save the RSVP. In the events channel, update the embed in the interaction response. In the thread, confirm the RSVP privately and update the embed in the events channel.
 - Going or Maybe: add the user to the thread. Not going: do not remove the user from the thread.
 
 ### Manage

@@ -372,22 +372,41 @@ async fn missing_threads_claim_and_set(pool: PgPool) {
         .await
         .unwrap();
 
-    let mut tx = pool.begin().await.unwrap();
-    let claimed = events::claim_missing_threads(&mut tx, 10).await.unwrap();
-    assert_eq!(claimed.len(), 1);
-    events::set_thread_id(&mut tx, event.id, ChannelId::new(77))
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-
+    assert_eq!(
+        events::list_missing_threads(&pool, 10).await.unwrap(),
+        [event.id]
+    );
     let mut tx = pool.begin().await.unwrap();
     assert!(
-        events::claim_missing_threads(&mut tx, 10)
+        events::claim_missing_thread(&mut tx, event.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let mut second_tx = pool.begin().await.unwrap();
+    assert!(
+        events::claim_missing_thread(&mut second_tx, event.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    second_tx.rollback().await.unwrap();
+    events::record_thread_attempt(
+        &mut tx,
+        event.id,
+        Some(MessageId::new(77)),
+        Some(ChannelId::new(77)),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    assert!(
+        events::list_missing_threads(&pool, 10)
             .await
             .unwrap()
             .is_empty()
     );
-    tx.rollback().await.unwrap();
     let got = events::get(&pool, GUILD, event.id).await.unwrap().unwrap();
     assert_eq!(got.thread_id, Some(ChannelId::new(77)));
 }

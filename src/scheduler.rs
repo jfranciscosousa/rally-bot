@@ -3,14 +3,14 @@ use std::{sync::Arc, time::Duration};
 use chrono::{DateTime, Utc};
 use serenity::all::{
     AutoArchiveDuration, ChannelId, ChannelType, CreateAllowedMentions, CreateMessage,
-    CreateThread, EditMessage, EditThread, Http, HttpError, MessageId, UserId,
+    CreateThread, EditMessage, EditThread, Http, HttpError, MessageId, Nonce, UserId,
 };
 use sqlx::PgPool;
 
 use crate::{
     Error,
     db::{
-        Event, EventStatus,
+        Event, EventId, EventStatus,
         events::{self, DueReminder},
         rsvps::{self, Rsvp, RsvpStatus},
     },
@@ -38,14 +38,13 @@ fn is_thread_already_created(error: &Error) -> bool {
 
 #[serenity::async_trait]
 pub trait DiscordActions: Send + Sync {
-    /// Post a notice or reminder; allow mentions only for intended recipients.
-    async fn post_in_thread(
+    async fn post_message(
         &self,
-        thread_id: ChannelId,
+        channel_id: ChannelId,
         message: CreateMessage,
-    ) -> Result<(), Error>;
+    ) -> Result<MessageId, Error>;
 
-    /// Refresh the event's embed and buttons in the original channel.
+    /// Refresh the event post or the controls in its thread.
     async fn edit_event_message(
         &self,
         channel_id: ChannelId,
@@ -56,7 +55,7 @@ pub trait DiscordActions: Send + Sync {
     /// Archive a thread without locking it.
     async fn archive_thread(&self, thread_id: ChannelId) -> Result<(), Error>;
 
-    /// Create a public thread from the event message with a 7-day auto-archive.
+    /// Create a public thread from the starter message with a 7-day auto-archive.
     async fn create_thread(
         &self,
         channel_id: ChannelId,
@@ -71,13 +70,12 @@ pub trait DiscordActions: Send + Sync {
 
 #[serenity::async_trait]
 impl DiscordActions for Http {
-    async fn post_in_thread(
+    async fn post_message(
         &self,
-        thread_id: ChannelId,
+        channel_id: ChannelId,
         message: CreateMessage,
-    ) -> Result<(), Error> {
-        thread_id.send_message(self, message).await?;
-        Ok(())
+    ) -> Result<MessageId, Error> {
+        Ok(channel_id.send_message(self, message).await?.id)
     }
 
     async fn edit_event_message(
@@ -134,8 +132,7 @@ pub async fn run<D: DiscordActions>(pool: PgPool, discord: Arc<D>) {
     }
 }
 
-/// Run one tick: retry missing threads, post due reminders unless late, end
-/// due events, and archive due threads. Use the same now for the whole tick.
+/// Run the scheduled jobs with the same timestamp for the whole tick.
 pub async fn run_once(
     pool: &PgPool,
     discord: &impl DiscordActions,
@@ -146,6 +143,10 @@ pub async fn run_once(
         ("reminders", send_reminders(pool, discord, now).await),
         ("endings", end_events(pool, discord, now).await),
         ("archives", archive_threads(pool, discord, now).await),
+        (
+            "thread controls",
+            backfill_thread_controls(pool, discord, now).await,
+        ),
     ];
     let mut first_error = None;
     for (job, result) in results {
@@ -160,59 +161,125 @@ pub async fn run_once(
     }
 }
 
-fn is_attending(rsvp: &Rsvp) -> bool {
-    matches!(rsvp.status, RsvpStatus::Going | RsvpStatus::Maybe)
-}
-
-async fn retry_threads(pool: &PgPool, discord: &impl DiscordActions) -> Result<(), Error> {
-    // Commit the claim before any Discord call so no row lock is held.
-    let claimed = {
-        let mut tx = pool.begin().await?;
-        let claimed = events::claim_missing_threads(&mut tx, BATCH_LIMIT).await?;
-        tx.commit().await?;
-        claimed
-    };
+async fn backfill_thread_controls(
+    pool: &PgPool,
+    discord: &impl DiscordActions,
+    now: DateTime<Utc>,
+) -> Result<(), Error> {
     let mut first_error = None;
-    for event in claimed {
-        if let Err(error) = retry_thread(pool, discord, &event).await {
-            tracing::warn!(event_id = event.id, ?error, "thread retry failed");
+    for id in events::list_missing_thread_controls(pool, now, BATCH_LIMIT).await? {
+        if let Err(error) = post_thread_controls(pool, discord, id).await {
+            tracing::warn!(event_id = id, ?error, "Could not post the thread controls");
             first_error.get_or_insert(error);
         }
     }
     first_error.map_or(Ok(()), Err)
 }
 
-async fn retry_thread(
+pub async fn post_thread_controls(
     pool: &PgPool,
     discord: &impl DiscordActions,
-    event: &Event,
+    event_id: EventId,
 ) -> Result<(), Error> {
-    let Some(message_id) = event.message_id else {
+    let mut tx = pool.begin().await?;
+    let Some(thread_id) = events::claim_thread_controls(&mut tx, event_id).await? else {
         return Ok(());
     };
-    let thread_id = match discord
-        .create_thread(event.channel_id, message_id, &event.title)
-        .await
-    {
-        Ok(thread_id) => thread_id,
-        // A thread started from a message has the ID of that message.
-        Err(error) if is_thread_already_created(&error) => ChannelId::new(message_id.get()),
-        Err(error) => return Err(error),
-    };
-    let mut tx = pool.begin().await?;
-    events::set_thread_id(&mut tx, event.id, thread_id).await?;
+    // The starter message is a preview of the parent post. Only a native
+    // thread message can provide working controls here.
+    let message = CreateMessage::new()
+        .content("Event controls:")
+        .components(render::event_buttons(event_id, EventStatus::Scheduled))
+        .nonce(Nonce::String(format!("rsvp:{event_id}")))
+        .enforce_nonce(true);
+    // Bound the time we hold the event lock across the Discord request.
+    let sent = tokio::time::timeout(
+        Duration::from_secs(5),
+        discord.post_message(thread_id, message),
+    )
+    .await
+    .map_err(Error::from)
+    .and_then(|result| result);
+    events::record_thread_controls_attempt(&mut tx, event_id, sent.as_ref().ok().copied()).await?;
     tx.commit().await?;
+    sent.map(|_| ())
+}
 
-    let mut members = vec![event.creator_id];
-    match rsvps::list(pool, event.id).await {
+fn is_attending(rsvp: &Rsvp) -> bool {
+    matches!(rsvp.status, RsvpStatus::Going | RsvpStatus::Maybe)
+}
+
+async fn retry_threads(pool: &PgPool, discord: &impl DiscordActions) -> Result<(), Error> {
+    let mut first_error = None;
+    for id in events::list_missing_threads(pool, BATCH_LIMIT).await? {
+        if let Err(error) = setup_thread(pool, discord, id).await {
+            tracing::warn!(event_id = id, ?error, "Could not set up the event thread");
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+pub async fn setup_thread(
+    pool: &PgPool,
+    discord: &impl DiscordActions,
+    event_id: EventId,
+) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    let Some(setup) = events::claim_missing_thread(&mut tx, event_id).await? else {
+        return Ok(());
+    };
+
+    let mut starter_id = setup.starter_id;
+    // Bound the row lock while we post the starter and create its thread.
+    let created = tokio::time::timeout(Duration::from_secs(5), async {
+        let message_id = match starter_id {
+            Some(id) => id,
+            None => {
+                let message = CreateMessage::new()
+                    .content(format!("Thread about event {}", setup.title))
+                    .allowed_mentions(CreateAllowedMentions::new())
+                    .nonce(Nonce::String(format!("topic:{event_id}")))
+                    .enforce_nonce(true);
+                let id = discord.post_message(setup.channel_id, message).await?;
+                starter_id = Some(id);
+                id
+            }
+        };
+        match discord
+            .create_thread(setup.channel_id, message_id, &setup.title)
+            .await
+        {
+            // Discord uses the starter message ID as the thread ID.
+            Err(error) if is_thread_already_created(&error) => Ok(ChannelId::new(message_id.get())),
+            result => result,
+        }
+    })
+    .await
+    .map_err(Error::from)
+    .and_then(|result| result);
+
+    // Keep the starter even if thread creation fails, so the retry uses the same post.
+    events::record_thread_attempt(
+        &mut tx,
+        event_id,
+        starter_id,
+        created.as_ref().ok().copied(),
+    )
+    .await?;
+    tx.commit().await?;
+    let thread_id = created?;
+
+    let mut members = vec![setup.creator_id];
+    match rsvps::list(pool, event_id).await {
         Ok(list) => members.extend(list.iter().filter(|r| is_attending(r)).map(|r| r.user_id)),
-        Err(error) => tracing::warn!(event_id = event.id, ?error, "listing RSVPs failed"),
+        Err(error) => tracing::warn!(event_id, ?error, "Could not list RSVPs"),
     }
     let mut seen = std::collections::HashSet::new();
     members.retain(|user| seen.insert(*user));
     for user_id in members {
         if let Err(error) = discord.add_thread_member(thread_id, user_id).await {
-            tracing::warn!(event_id = event.id, %user_id, ?error, "adding thread member failed");
+            tracing::warn!(event_id, %user_id, ?error, "Could not add the user to the thread");
         }
     }
     Ok(())
@@ -260,7 +327,7 @@ async fn send_reminder(
         let message = CreateMessage::new()
             .content(content)
             .allowed_mentions(CreateAllowedMentions::new().users(users));
-        discord.post_in_thread(thread_id, message).await?;
+        discord.post_message(thread_id, message).await?;
     }
     Ok(())
 }
@@ -318,9 +385,27 @@ async fn end_event(
     let message = EditMessage::new()
         .embed(render::event_embed(event, &rsvps))
         .components(render::event_buttons(event.id, EventStatus::Ended));
-    discord
-        .edit_event_message(event.channel_id, message_id, message)
-        .await
+    let (parent, thread) = tokio::join!(
+        discord.edit_event_message(event.channel_id, message_id, message),
+        refresh_thread_controls(discord, event),
+    );
+    parent.and(thread)
+}
+
+pub async fn refresh_thread_controls(
+    discord: &impl DiscordActions,
+    event: &Event,
+) -> Result<(), Error> {
+    if let Some((thread_id, message_id)) = event.thread_id.zip(event.thread_controls_message_id) {
+        discord
+            .edit_event_message(
+                thread_id,
+                message_id,
+                EditMessage::new().components(render::event_buttons(event.id, event.status)),
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 async fn archive_threads(
@@ -356,9 +441,11 @@ mod tests {
     #[derive(Debug, PartialEq)]
     enum Call {
         Post(ChannelId),
+        Controls(ChannelId),
         Edit(MessageId),
         Archive(ChannelId),
-        Create(ChannelId),
+        Starter(ChannelId),
+        Create(ChannelId, MessageId),
         Member(ChannelId, UserId),
     }
 
@@ -366,7 +453,11 @@ mod tests {
     struct Fake {
         calls: Mutex<Vec<Call>>,
         posts: Mutex<Vec<serenity::json::Value>>,
+        starters: Mutex<Vec<serenity::json::Value>>,
+        controls: Mutex<Vec<serenity::json::Value>>,
+        edits: Mutex<Vec<(ChannelId, MessageId, serenity::json::Value)>>,
         fail_create: Mutex<Vec<MessageId>>,
+        fail_controls: Mutex<Vec<ChannelId>>,
         already_created: Mutex<Vec<MessageId>>,
     }
 
@@ -386,21 +477,40 @@ mod tests {
 
     #[serenity::async_trait]
     impl DiscordActions for Fake {
-        async fn post_in_thread(&self, t: ChannelId, m: CreateMessage) -> Result<(), Error> {
-            self.calls.lock().unwrap().push(Call::Post(t));
-            self.posts
-                .lock()
-                .unwrap()
-                .push(serenity::json::to_value(&m).unwrap());
-            Ok(())
+        async fn post_message(&self, t: ChannelId, m: CreateMessage) -> Result<MessageId, Error> {
+            let post = serenity::json::to_value(&m).unwrap();
+            if let Some(id) = post["nonce"]
+                .as_str()
+                .and_then(|nonce| nonce.strip_prefix("topic:"))
+                .map(|id| id.parse().unwrap())
+            {
+                self.calls.lock().unwrap().push(Call::Starter(t));
+                self.starters.lock().unwrap().push(post);
+                return Ok(starter_id(id));
+            }
+            if post["enforce_nonce"] == true {
+                self.calls.lock().unwrap().push(Call::Controls(t));
+                if self.fail_controls.lock().unwrap().contains(&t) {
+                    anyhow::bail!("controls failed");
+                }
+                self.controls.lock().unwrap().push(post);
+            } else {
+                self.calls.lock().unwrap().push(Call::Post(t));
+                self.posts.lock().unwrap().push(post);
+            }
+            Ok(MessageId::new(1_000 + t.get()))
         }
         async fn edit_event_message(
             &self,
-            _: ChannelId,
+            channel: ChannelId,
             m: MessageId,
-            _: EditMessage,
+            edit: EditMessage,
         ) -> Result<(), Error> {
             self.calls.lock().unwrap().push(Call::Edit(m));
+            self.edits
+                .lock()
+                .unwrap()
+                .push((channel, m, serenity::json::to_value(&edit).unwrap()));
             Ok(())
         }
         async fn archive_thread(&self, t: ChannelId) -> Result<(), Error> {
@@ -413,14 +523,14 @@ mod tests {
             m: MessageId,
             _: &str,
         ) -> Result<ChannelId, Error> {
-            self.calls.lock().unwrap().push(Call::Create(c));
+            self.calls.lock().unwrap().push(Call::Create(c, m));
             if self.fail_create.lock().unwrap().contains(&m) {
                 anyhow::bail!("create failed");
             }
             if self.already_created.lock().unwrap().contains(&m) {
                 return Err(already_created_error().await);
             }
-            Ok(ChannelId::new(900 + m.get()))
+            Ok(ChannelId::new(m.get()))
         }
         async fn add_thread_member(&self, t: ChannelId, u: UserId) -> Result<(), Error> {
             self.calls.lock().unwrap().push(Call::Member(t, u));
@@ -454,6 +564,10 @@ mod tests {
     }
 
     const GUILD: GuildId = GuildId::new(1);
+
+    fn starter_id(event_id: EventId) -> MessageId {
+        MessageId::new(900 + u64::try_from(event_id).unwrap())
+    }
 
     fn t0() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2030, 1, 1, 12, 0, 0).unwrap()
@@ -573,15 +687,92 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn thread_already_created_stores_message_id(pool: PgPool) {
-        let e = make(&pool, t0(), 4, None, None).await;
+    async fn backfills_native_controls_once_and_disables_rsvps_on_end(pool: PgPool) {
+        let event = make(&pool, t0(), 4, Some(5), None).await;
         let fake = Fake::default();
-        fake.already_created.lock().unwrap().push(MessageId::new(4));
-        run_once(&pool, &fake, t0() - Dur::hours(1)).await.unwrap();
-        let got = events::get(&pool, GUILD, e.id).await.unwrap().unwrap();
-        assert_eq!(got.thread_id, Some(ChannelId::new(4)));
+        let thread = ChannelId::new(5);
+        let controls_message = MessageId::new(1_005);
+
+        for now in [t0() - Dur::hours(1), t0(), t0() + Dur::hours(1)] {
+            run_once(&pool, &fake, now).await.unwrap();
+        }
+
+        let event = events::get(&pool, GUILD, event.id).await.unwrap().unwrap();
+        assert_eq!(event.thread_controls_message_id, Some(controls_message));
+        assert_eq!(fake.count(|call| *call == Call::Controls(thread)), 1);
+        assert!(fake.starters.lock().unwrap().is_empty());
+        let controls = fake.controls.lock().unwrap();
         assert_eq!(
-            fake.count(|c| *c == Call::Member(ChannelId::new(4), UserId::new(3))),
+            controls[0]["components"],
+            serenity::json::to_value(render::event_buttons(event.id, EventStatus::Scheduled),)
+                .unwrap()
+        );
+
+        let edits = fake.edits.lock().unwrap();
+        assert_eq!(edits.len(), 2);
+        assert!(
+            edits.iter().any(|(channel, id, _)| {
+                (*channel, *id) == (event.channel_id, MessageId::new(4))
+            })
+        );
+        let (_, _, edit) = edits
+            .iter()
+            .find(|(channel, id, _)| (*channel, *id) == (thread, controls_message))
+            .unwrap();
+        assert_eq!(
+            edit["components"],
+            serenity::json::to_value(render::event_buttons(event.id, EventStatus::Ended),).unwrap()
+        );
+    }
+
+    #[sqlx::test]
+    async fn retries_a_failed_controls_post_without_blocking_others(pool: PgPool) {
+        let first = make(&pool, t0(), 4, Some(5), None).await;
+        let second = make(&pool, t0(), 6, Some(7), None).await;
+        let fake = Fake::default();
+        fake.fail_controls.lock().unwrap().push(ChannelId::new(5));
+        let now = t0() - Dur::hours(1);
+
+        assert!(run_once(&pool, &fake, now).await.is_err());
+        let first = events::get(&pool, GUILD, first.id).await.unwrap().unwrap();
+        let second = events::get(&pool, GUILD, second.id).await.unwrap().unwrap();
+        assert_eq!(first.thread_controls_message_id, None);
+        assert!(second.thread_controls_message_id.is_some());
+
+        fake.fail_controls.lock().unwrap().clear();
+        run_once(&pool, &fake, now).await.unwrap();
+        assert_eq!(
+            fake.count(|call| *call == Call::Controls(ChannelId::new(5))),
+            2
+        );
+        assert_eq!(
+            fake.count(|call| *call == Call::Controls(ChannelId::new(7))),
+            1
+        );
+    }
+
+    #[sqlx::test]
+    async fn thread_retry_reuses_starter_after_create_failure(pool: PgPool) {
+        let event = make(&pool, t0(), 4, None, None).await;
+        let fake = Fake::default();
+        let starter = starter_id(event.id);
+        let thread = ChannelId::new(starter.get());
+        fake.fail_create.lock().unwrap().push(starter);
+
+        assert!(setup_thread(&pool, &fake, event.id).await.is_err());
+        fake.fail_create.lock().unwrap().clear();
+        fake.already_created.lock().unwrap().push(starter);
+        run_once(&pool, &fake, t0() - Dur::hours(1)).await.unwrap();
+
+        let got = events::get(&pool, GUILD, event.id).await.unwrap().unwrap();
+        assert_eq!(got.thread_id, Some(thread));
+        assert_eq!(fake.count(|c| *c == Call::Starter(event.channel_id)), 1);
+        assert_eq!(
+            fake.count(|c| *c == Call::Create(event.channel_id, starter)),
+            2
+        );
+        assert_eq!(
+            fake.count(|c| *c == Call::Member(thread, UserId::new(3))),
             1
         );
     }
@@ -634,8 +825,14 @@ mod tests {
         let fake = Fake::default();
         run_once(&pool, &fake, t0() - Dur::hours(1)).await.unwrap();
         let got = events::get(&pool, GUILD, e.id).await.unwrap().unwrap();
-        assert_eq!(got.thread_id, Some(ChannelId::new(904)));
-        let t = ChannelId::new(904);
+        let starter = starter_id(e.id);
+        let t = ChannelId::new(starter.get());
+        assert_eq!(got.thread_id, Some(t));
+        assert_eq!(got.message_id, Some(MessageId::new(4)));
+        assert_eq!(fake.count(|c| *c == Call::Create(e.channel_id, starter)), 1);
+        let starters = fake.starters.lock().unwrap();
+        assert_eq!(starters[0]["content"], "Thread about event Game night");
+        assert_eq!(starters[0]["components"], serenity::json::Value::Null);
         for u in [3, 10, 11] {
             assert_eq!(fake.count(|c| *c == Call::Member(t, UserId::new(u))), 1);
         }
@@ -648,7 +845,7 @@ mod tests {
         let good = make(&pool, t0() + Dur::minutes(1), 6, None, None).await;
         make(&pool, t0(), 8, Some(9), None).await;
         let fake = Fake::default();
-        fake.fail_create.lock().unwrap().push(MessageId::new(4));
+        fake.fail_create.lock().unwrap().push(starter_id(bad.id));
         let now = t0() + Dur::minutes(61);
         assert!(run_once(&pool, &fake, now).await.is_err());
         let bad = events::get(&pool, GUILD, bad.id).await.unwrap().unwrap();

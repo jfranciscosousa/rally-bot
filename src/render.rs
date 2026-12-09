@@ -166,6 +166,7 @@ mod tests {
             channel_id: ChannelId::new(2),
             message_id: None,
             thread_id: None,
+            thread_controls_message_id: None,
             creator_id: UserId::new(3),
             title: "Raid".to_owned(),
             description: None,

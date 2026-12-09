@@ -22,7 +22,7 @@ use crate::{
         rsvps,
     },
     interactions::ComponentId,
-    render,
+    render, scheduler,
     timeparse::TimeParseError,
 };
 
@@ -344,6 +344,10 @@ pub async fn handle_cancel(
         tracing::error!(event_id, %error, "Could not update the cancelled event message");
         discord_failed = true;
     }
+    if let Err(error) = scheduler::refresh_thread_controls(&*ctx.http, &event).await {
+        tracing::warn!(event_id, %error, "Could not update the cancelled thread controls");
+        discord_failed = true;
+    }
     if let Some(thread_id) = event.thread_id {
         if let Err(error) = thread_id.say(ctx, "❌ This event was cancelled.").await {
             tracing::warn!(event_id, %thread_id, %error, "Could not post the cancellation notice");
@@ -422,6 +426,7 @@ mod tests {
             channel_id: ChannelId::new(1),
             message_id: None,
             thread_id: None,
+            thread_controls_message_id: None,
             creator_id: UserId::new(1),
             title: "Game night".to_owned(),
             description: Some("Bring snacks".to_owned()),

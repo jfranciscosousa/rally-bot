@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use serenity::all::{
     ChannelId, ComponentInteraction, Context, CreateInteractionResponse,
-    CreateInteractionResponseMessage,
+    CreateInteractionResponseMessage, EditMessage,
 };
 
 use crate::{
@@ -10,8 +10,7 @@ use crate::{
     render,
 };
 
-/// Save the RSVP and update the embed in the interaction response. Add Going
-/// and Maybe users to the thread if it exists. Do not remove anyone.
+/// Save the RSVP, refresh the event post, and add Going and Maybe users to the thread.
 pub async fn handle(
     ctx: &Context,
     data: &Data,
@@ -57,16 +56,34 @@ async fn update_rsvp(
     };
 
     let rsvps = rsvps::list(&data.pool, event_id).await?;
-    interaction
-        .create_response(
-            ctx,
-            CreateInteractionResponse::UpdateMessage(
-                CreateInteractionResponseMessage::new()
-                    .embed(render::event_embed(&event, &rsvps))
-                    .components(render::event_buttons(event.id, event.status)),
-            ),
-        )
-        .await?;
+    let embed = render::event_embed(&event, &rsvps);
+    let buttons = render::event_buttons(event.id, event.status);
+    if interaction.channel_id == event.channel_id {
+        interaction
+            .create_response(
+                ctx,
+                CreateInteractionResponse::UpdateMessage(
+                    CreateInteractionResponseMessage::new()
+                        .embed(embed)
+                        .components(buttons),
+                ),
+            )
+            .await?;
+    } else {
+        reply_ephemeral(ctx, interaction, "RSVP saved.").await?;
+        if let Some(message_id) = event.message_id
+            && let Err(error) = event
+                .channel_id
+                .edit_message(
+                    ctx,
+                    message_id,
+                    EditMessage::new().embed(embed).components(buttons),
+                )
+                .await
+        {
+            tracing::warn!(event_id, %error, "Could not refresh the event post after a thread RSVP");
+        }
+    }
 
     Ok(event
         .thread_id

@@ -26,6 +26,7 @@ pub struct Event {
     pub channel_id: ChannelId,
     pub message_id: Option<MessageId>,
     pub thread_id: Option<ChannelId>,
+    pub thread_controls_message_id: Option<MessageId>,
     pub creator_id: UserId,
     pub title: String,
     pub description: Option<String>,
@@ -78,6 +79,7 @@ struct EventRow {
     channel_id: i64,
     message_id: Option<i64>,
     thread_id: Option<i64>,
+    thread_controls_message_id: Option<i64>,
     creator_id: i64,
     title: String,
     description: Option<String>,
@@ -108,6 +110,10 @@ impl TryFrom<EventRow> for Event {
             thread_id: row
                 .thread_id
                 .map(|id| decode_snowflake(id).map(ChannelId::new))
+                .transpose()?,
+            thread_controls_message_id: row
+                .thread_controls_message_id
+                .map(|id| decode_snowflake(id).map(MessageId::new))
                 .transpose()?,
             creator_id: UserId::new(decode_snowflake(row.creator_id)?),
             title: row.title,
@@ -159,7 +165,8 @@ pub async fn insert(pool: &PgPool, event: &NewEvent) -> Result<Event> {
              (guild_id, channel_id, creator_id, title, description, location,
               starts_at, duration_minutes, tz, reminder_minutes)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-           RETURNING id, guild_id, channel_id, message_id, thread_id, creator_id,
+           RETURNING id, guild_id, channel_id, message_id, thread_id,
+             thread_controls_message_id, creator_id,
              title, description, location, starts_at, duration_minutes, tz,
              reminder_minutes, status AS "status: EventStatus", reminded_at,
              archived_at, created_at, updated_at"#,
@@ -184,7 +191,8 @@ pub async fn get(pool: &PgPool, guild_id: GuildId, event_id: EventId) -> Result<
     let guild_id = encode_snowflake(guild_id.get())?;
     let row = sqlx::query_as!(
         EventRow,
-        r#"SELECT id, guild_id, channel_id, message_id, thread_id, creator_id,
+        r#"SELECT id, guild_id, channel_id, message_id, thread_id,
+             thread_controls_message_id, creator_id,
              title, description, location, starts_at, duration_minutes, tz,
              reminder_minutes, status AS "status: EventStatus", reminded_at,
              archived_at, created_at, updated_at
@@ -246,7 +254,8 @@ pub async fn edit(
              reminded_at = CASE WHEN starts_at IS DISTINCT FROM $6 THEN NULL ELSE reminded_at END,
              starts_at = $6, duration_minutes = $7, updated_at = now()
            WHERE id = $1 AND guild_id = $2 AND status = 'scheduled'
-           RETURNING id, guild_id, channel_id, message_id, thread_id, creator_id,
+           RETURNING id, guild_id, channel_id, message_id, thread_id,
+             thread_controls_message_id, creator_id,
              title, description, location, starts_at, duration_minutes, tz,
              reminder_minutes, status AS "status: EventStatus", reminded_at,
              archived_at, created_at, updated_at"#,
@@ -270,7 +279,8 @@ pub async fn cancel(pool: &PgPool, guild_id: GuildId, event_id: EventId) -> Resu
         EventRow,
         r#"UPDATE events SET status = 'cancelled', updated_at = now()
            WHERE id = $1 AND guild_id = $2 AND status <> 'cancelled'
-           RETURNING id, guild_id, channel_id, message_id, thread_id, creator_id,
+           RETURNING id, guild_id, channel_id, message_id, thread_id,
+             thread_controls_message_id, creator_id,
              title, description, location, starts_at, duration_minutes, tz,
              reminder_minutes, status AS "status: EventStatus", reminded_at,
              archived_at, created_at, updated_at"#,
@@ -292,7 +302,8 @@ pub async fn list_upcoming(
     let guild_id = encode_snowflake(guild_id.get())?;
     let rows = sqlx::query_as!(
         EventRow,
-        r#"SELECT id, guild_id, channel_id, message_id, thread_id, creator_id,
+        r#"SELECT id, guild_id, channel_id, message_id, thread_id,
+             thread_controls_message_id, creator_id,
              title, description, location, starts_at, duration_minutes, tz,
              reminder_minutes, status AS "status: EventStatus", reminded_at,
              archived_at, created_at, updated_at
@@ -348,7 +359,8 @@ pub async fn claim_due_reminders(
              ORDER BY starts_at, id
              LIMIT $2
              FOR UPDATE SKIP LOCKED)
-           RETURNING id, guild_id, channel_id, message_id, thread_id, creator_id,
+           RETURNING id, guild_id, channel_id, message_id, thread_id,
+             thread_controls_message_id, creator_id,
              title, description, location, starts_at, duration_minutes, tz,
              reminder_minutes, status AS "status: EventStatus", reminded_at,
              archived_at, created_at, updated_at"#,
@@ -387,7 +399,8 @@ pub async fn claim_due_endings(
              ORDER BY starts_at, id
              LIMIT $2
              FOR UPDATE SKIP LOCKED)
-           RETURNING id, guild_id, channel_id, message_id, thread_id, creator_id,
+           RETURNING id, guild_id, channel_id, message_id, thread_id,
+             thread_controls_message_id, creator_id,
              title, description, location, starts_at, duration_minutes, tz,
              reminder_minutes, status AS "status: EventStatus", reminded_at,
              archived_at, created_at, updated_at"#,
@@ -420,7 +433,8 @@ pub async fn claim_due_archives(
              ORDER BY starts_at, id
              LIMIT $2
              FOR UPDATE SKIP LOCKED)
-           RETURNING id, guild_id, channel_id, message_id, thread_id, creator_id,
+           RETURNING id, guild_id, channel_id, message_id, thread_id,
+             thread_controls_message_id, creator_id,
              title, description, location, starts_at, duration_minutes, tz,
              reminder_minutes, status AS "status: EventStatus", reminded_at,
              archived_at, created_at, updated_at"#,
@@ -434,40 +448,120 @@ pub async fn claim_due_archives(
     Ok(events)
 }
 
-/// Lock posted events with no thread using FOR UPDATE SKIP LOCKED. The caller
-/// keeps the transaction open until it records successful thread creation.
-pub async fn claim_missing_threads(
-    tx: &mut Transaction<'_, Postgres>,
-    limit: i64,
-) -> Result<Vec<Event>> {
-    let rows = sqlx::query_as!(
-        EventRow,
-        r#"SELECT id, guild_id, channel_id, message_id, thread_id, creator_id,
-             title, description, location, starts_at, duration_minutes, tz,
-             reminder_minutes, status AS "status: EventStatus", reminded_at,
-             archived_at, created_at, updated_at
-           FROM events
+pub async fn list_missing_threads(pool: &PgPool, limit: i64) -> Result<Vec<EventId>> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT id FROM events
            WHERE thread_id IS NULL AND message_id IS NOT NULL AND status = 'scheduled'
-           ORDER BY starts_at, id
-           LIMIT $1
-           FOR UPDATE SKIP LOCKED"#,
+           ORDER BY updated_at, id
+           LIMIT $1"#,
         limit,
     )
-    .fetch_all(&mut **tx)
-    .await?;
-    convert_all(rows)
+    .fetch_all(pool)
+    .await?)
 }
 
-/// Record the new thread ID in the transaction that claimed the event.
-pub async fn set_thread_id(
+pub struct ThreadSetup {
+    pub channel_id: ChannelId,
+    pub starter_id: Option<MessageId>,
+    pub creator_id: UserId,
+    pub title: String,
+}
+
+pub async fn claim_missing_thread(
     tx: &mut Transaction<'_, Postgres>,
     event_id: EventId,
-    thread_id: ChannelId,
-) -> Result<()> {
-    let thread_id = encode_snowflake(thread_id.get())?;
-    sqlx::query!(
-        "UPDATE events SET thread_id = $2, updated_at = now() WHERE id = $1",
+) -> Result<Option<ThreadSetup>> {
+    let row = sqlx::query!(
+        r#"SELECT channel_id, thread_starter_message_id, creator_id, title FROM events
+           WHERE id = $1 AND thread_id IS NULL AND message_id IS NOT NULL AND status = 'scheduled'
+           FOR UPDATE SKIP LOCKED"#,
         event_id,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    row.map(|row| {
+        Ok(ThreadSetup {
+            channel_id: ChannelId::new(decode_snowflake(row.channel_id)?),
+            starter_id: row
+                .thread_starter_message_id
+                .map(|id| decode_snowflake(id).map(MessageId::new))
+                .transpose()?,
+            creator_id: UserId::new(decode_snowflake(row.creator_id)?),
+            title: row.title,
+        })
+    })
+    .transpose()
+}
+
+pub async fn list_missing_thread_controls(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<EventId>> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT id FROM events
+           WHERE thread_id IS NOT NULL AND message_id IS NOT NULL
+             AND thread_controls_message_id IS NULL AND status = 'scheduled'
+             AND starts_at + coalesce(duration_minutes, 0) * interval '1 minute' > $1
+           ORDER BY updated_at, id
+           LIMIT $2"#,
+        now,
+        limit,
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn claim_thread_controls(
+    tx: &mut Transaction<'_, Postgres>,
+    event_id: EventId,
+) -> Result<Option<ChannelId>> {
+    let thread_id = sqlx::query_scalar!(
+        r#"SELECT thread_id AS "thread_id!" FROM events
+           WHERE id = $1 AND thread_id IS NOT NULL AND message_id IS NOT NULL
+             AND thread_controls_message_id IS NULL AND status = 'scheduled'
+           FOR UPDATE SKIP LOCKED"#,
+        event_id,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    thread_id
+        .map(|id| decode_snowflake(id).map(ChannelId::new))
+        .transpose()
+}
+
+pub async fn record_thread_controls_attempt(
+    tx: &mut Transaction<'_, Postgres>,
+    event_id: EventId,
+    message_id: Option<MessageId>,
+) -> Result<()> {
+    let message_id = message_id
+        .map(|id| encode_snowflake(id.get()))
+        .transpose()?;
+    sqlx::query!(
+        "UPDATE events SET thread_controls_message_id = $2, updated_at = clock_timestamp() WHERE id = $1",
+        event_id,
+        message_id,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub async fn record_thread_attempt(
+    tx: &mut Transaction<'_, Postgres>,
+    event_id: EventId,
+    starter_id: Option<MessageId>,
+    thread_id: Option<ChannelId>,
+) -> Result<()> {
+    let starter_id = starter_id
+        .map(|id| encode_snowflake(id.get()))
+        .transpose()?;
+    let thread_id = thread_id.map(|id| encode_snowflake(id.get())).transpose()?;
+    sqlx::query!(
+        "UPDATE events SET thread_starter_message_id = $2, thread_id = $3, updated_at = clock_timestamp() WHERE id = $1",
+        event_id,
+        starter_id,
         thread_id,
     )
     .execute(&mut **tx)
