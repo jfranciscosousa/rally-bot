@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use chrono::{DateTime, Utc};
 use serenity::all::{
     AutoArchiveDuration, ChannelId, ChannelType, CreateAllowedMentions, CreateMessage,
-    CreateThread, EditMessage, EditThread, Http, MessageId, UserId,
+    CreateThread, EditMessage, EditThread, Http, HttpError, MessageId, UserId,
 };
 use sqlx::PgPool;
 
@@ -21,6 +21,20 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(30);
 
 const BATCH_LIMIT: i64 = 25;
 const THREAD_TITLE_MAX: usize = 100;
+const MAX_MENTIONS_PER_MESSAGE: usize = 90;
+const MAX_CONTENT_CHARS: usize = 1900;
+/// Discord JSON error code: a thread already exists for this message.
+const THREAD_ALREADY_CREATED_CODE: isize = 160004;
+
+/// True when Discord reports that the message already has a thread. Keep the
+/// serenity error inside the `anyhow` error so the downcast works.
+fn is_thread_already_created(error: &Error) -> bool {
+    matches!(
+        error.downcast_ref::<serenity::Error>(),
+        Some(serenity::Error::Http(HttpError::UnsuccessfulRequest(response)))
+            if response.error.code == THREAD_ALREADY_CREATED_CODE
+    )
+}
 
 #[serenity::async_trait]
 pub trait DiscordActions: Send + Sync {
@@ -151,30 +165,43 @@ fn is_attending(rsvp: &Rsvp) -> bool {
 }
 
 async fn retry_threads(pool: &PgPool, discord: &impl DiscordActions) -> Result<(), Error> {
-    let mut tx = pool.begin().await?;
-    let claimed = events::claim_missing_threads(&mut tx, BATCH_LIMIT).await?;
+    // Commit the claim before any Discord call so no row lock is held.
+    let claimed = {
+        let mut tx = pool.begin().await?;
+        let claimed = events::claim_missing_threads(&mut tx, BATCH_LIMIT).await?;
+        tx.commit().await?;
+        claimed
+    };
+    let mut first_error = None;
     for event in claimed {
-        if let Err(error) = retry_thread(pool, &mut tx, discord, &event).await {
+        if let Err(error) = retry_thread(pool, discord, &event).await {
             tracing::warn!(event_id = event.id, ?error, "thread retry failed");
+            first_error.get_or_insert(error);
         }
     }
-    tx.commit().await?;
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 async fn retry_thread(
     pool: &PgPool,
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     discord: &impl DiscordActions,
     event: &Event,
 ) -> Result<(), Error> {
     let Some(message_id) = event.message_id else {
         return Ok(());
     };
-    let thread_id = discord
+    let thread_id = match discord
         .create_thread(event.channel_id, message_id, &event.title)
-        .await?;
-    events::set_thread_id(tx, event.id, thread_id).await?;
+        .await
+    {
+        Ok(thread_id) => thread_id,
+        // A thread started from a message has the ID of that message.
+        Err(error) if is_thread_already_created(&error) => ChannelId::new(message_id.get()),
+        Err(error) => return Err(error),
+    };
+    let mut tx = pool.begin().await?;
+    events::set_thread_id(&mut tx, event.id, thread_id).await?;
+    tx.commit().await?;
 
     let mut members = vec![event.creator_id];
     match rsvps::list(pool, event.id).await {
@@ -224,20 +251,43 @@ async fn send_reminder(
         .filter(|r| is_attending(r))
         .map(|r| r.user_id)
         .collect();
-    let mentions: Vec<String> = users.iter().map(|u| format!("<@{u}>")).collect();
-    let mut content = format!(
-        "⏰ **{}** starts <t:{}:R>",
+    let header = format!(
+        "\u{23f0} **{}** starts <t:{}:R>",
         event.title,
         event.starts_at.timestamp()
     );
-    if !mentions.is_empty() {
-        content.push('\n');
-        content.push_str(&mentions.join(" "));
+    for (content, users) in split_reminder(&header, &users) {
+        let message = CreateMessage::new()
+            .content(content)
+            .allowed_mentions(CreateAllowedMentions::new().users(users));
+        discord.post_in_thread(thread_id, message).await?;
     }
-    let message = CreateMessage::new()
-        .content(content)
-        .allowed_mentions(CreateAllowedMentions::new().users(users));
-    discord.post_in_thread(thread_id, message).await
+    Ok(())
+}
+
+/// Split a reminder into messages. The first message has the header. Each
+/// message has at most 90 mentions and fewer than 1,900 characters, and lists
+/// exactly the users it mentions.
+fn split_reminder(header: &str, users: &[UserId]) -> Vec<(String, Vec<UserId>)> {
+    let mut messages = Vec::new();
+    let mut content = header.to_owned();
+    let mut batch: Vec<UserId> = Vec::new();
+    for user in users {
+        let mention = format!("<@{user}>");
+        let separator = if batch.is_empty() { "\n" } else { " " };
+        if batch.len() >= MAX_MENTIONS_PER_MESSAGE
+            || content.len() + separator.len() + mention.len() > MAX_CONTENT_CHARS
+        {
+            messages.push((std::mem::take(&mut content), std::mem::take(&mut batch)));
+            content.push_str(&mention);
+        } else {
+            content.push_str(separator);
+            content.push_str(&mention);
+        }
+        batch.push(*user);
+    }
+    messages.push((content, batch));
+    messages
 }
 
 async fn end_events(
@@ -317,6 +367,7 @@ mod tests {
         calls: Mutex<Vec<Call>>,
         posts: Mutex<Vec<serenity::json::Value>>,
         fail_create: Mutex<Vec<MessageId>>,
+        already_created: Mutex<Vec<MessageId>>,
     }
 
     impl Fake {
@@ -366,12 +417,40 @@ mod tests {
             if self.fail_create.lock().unwrap().contains(&m) {
                 anyhow::bail!("create failed");
             }
+            if self.already_created.lock().unwrap().contains(&m) {
+                return Err(already_created_error().await);
+            }
             Ok(ChannelId::new(900 + m.get()))
         }
         async fn add_thread_member(&self, t: ChannelId, u: UserId) -> Result<(), Error> {
             self.calls.lock().unwrap().push(Call::Member(t, u));
             Ok(())
         }
+    }
+
+    /// Build the real serenity error that Discord code 160004 produces.
+    async fn already_created_error() -> Error {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"code": 160004, "message": "A thread has already been created for this message"}"#;
+            let response = format!(
+                "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+        let http = serenity::http::HttpBuilder::new("token")
+            .proxy(format!("http://{addr}"))
+            .ratelimiter_disabled(true)
+            .build();
+        DiscordActions::create_thread(&http, ChannelId::new(2), MessageId::new(4), "t")
+            .await
+            .unwrap_err()
     }
 
     const GUILD: GuildId = GuildId::new(1);
@@ -439,6 +518,72 @@ mod tests {
         assert!(!post.contains("<@12>"));
         assert!(post.contains(&format!("<t:{}:R>", t0().timestamp())));
         assert!(post.contains("Game night"));
+        assert_allowed_users(&fake.posts.lock().unwrap()[0], &[10, 11]);
+    }
+
+    fn assert_allowed_users(post: &serenity::json::Value, expected: &[u64]) {
+        let allowed = &post["allowed_mentions"];
+        let mut users: Vec<u64> = allowed["users"]
+            .as_array()
+            .expect("users list")
+            .iter()
+            .map(|u| u.as_str().unwrap().parse().unwrap())
+            .collect();
+        users.sort_unstable();
+        assert_eq!(users, expected);
+        let parse = allowed["parse"].as_array().cloned().unwrap_or_default();
+        assert!(parse.is_empty(), "{parse:?}");
+        assert!(allowed["roles"].as_array().is_none_or(|r| r.is_empty()));
+    }
+
+    #[sqlx::test]
+    async fn large_reminder_is_split(pool: PgPool) {
+        let e = make(&pool, t0(), 4, Some(5), Some(30)).await;
+        for u in 100..350u64 {
+            rsvps::upsert(&pool, e.id, UserId::new(u), RsvpStatus::Going)
+                .await
+                .unwrap();
+        }
+        let fake = Fake::default();
+        run_once(&pool, &fake, t0() - Dur::minutes(25))
+            .await
+            .unwrap();
+        let posts = fake.posts.lock().unwrap();
+        assert!(posts.len() >= 3);
+        assert!(posts[0]["content"].as_str().unwrap().contains("Game night"));
+        let mut all = Vec::new();
+        for post in posts.iter() {
+            let content = post["content"].as_str().unwrap();
+            assert!(content.len() < MAX_CONTENT_CHARS);
+            let users: Vec<u64> = post["allowed_mentions"]["users"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|u| u.as_str().unwrap().parse().unwrap())
+                .collect();
+            assert!(users.len() <= MAX_MENTIONS_PER_MESSAGE);
+            assert_eq!(content.matches("<@").count(), users.len());
+            for u in &users {
+                assert!(content.contains(&format!("<@{u}>")));
+            }
+            all.extend(users);
+        }
+        all.sort_unstable();
+        assert_eq!(all, (100..350u64).collect::<Vec<_>>());
+    }
+
+    #[sqlx::test]
+    async fn thread_already_created_stores_message_id(pool: PgPool) {
+        let e = make(&pool, t0(), 4, None, None).await;
+        let fake = Fake::default();
+        fake.already_created.lock().unwrap().push(MessageId::new(4));
+        run_once(&pool, &fake, t0() - Dur::hours(1)).await.unwrap();
+        let got = events::get(&pool, GUILD, e.id).await.unwrap().unwrap();
+        assert_eq!(got.thread_id, Some(ChannelId::new(4)));
+        assert_eq!(
+            fake.count(|c| *c == Call::Member(ChannelId::new(4), UserId::new(3))),
+            1
+        );
     }
 
     #[sqlx::test]
@@ -505,7 +650,7 @@ mod tests {
         let fake = Fake::default();
         fake.fail_create.lock().unwrap().push(MessageId::new(4));
         let now = t0() + Dur::minutes(61);
-        run_once(&pool, &fake, now).await.unwrap();
+        assert!(run_once(&pool, &fake, now).await.is_err());
         let bad = events::get(&pool, GUILD, bad.id).await.unwrap().unwrap();
         let good = events::get(&pool, GUILD, good.id).await.unwrap().unwrap();
         assert_eq!(bad.thread_id, None);
