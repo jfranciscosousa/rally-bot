@@ -1,6 +1,6 @@
 use std::{sync::atomic::Ordering, time::Duration};
 
-use anyhow::{Context as _, anyhow};
+use anyhow::Context as _;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use poise::Modal;
@@ -11,12 +11,13 @@ use serenity::{
         EditInteractionResponse, GuildId, InteractionId, ModalInteraction, UserId,
     },
     collector::ModalInteractionCollector,
+    futures::StreamExt as _,
 };
 
 use crate::{
     CommandContext, Data, Error,
     db::{
-        events::{self, EventDetails, NewEvent},
+        events::{self, Event, EventDetails, NewEvent},
         rsvps::{self, RsvpStatus},
         settings,
     },
@@ -122,14 +123,16 @@ pub(crate) async fn open_event_modal(
     respond: impl AsyncFnOnce(CreateInteractionResponse) -> serenity::Result<()>,
 ) -> Result<Option<(ModalInteraction, EventModal)>, Error> {
     let custom_id = format!("event-form:{opening_id}");
-    respond(EventModal::create(defaults, custom_id.clone())).await?;
-
-    let submission = ModalInteractionCollector::new(&ctx.shard)
-        .custom_ids(vec![custom_id])
+    let mut submissions = ModalInteractionCollector::new(&ctx.shard)
+        .custom_ids(vec![custom_id.clone()])
         .author_id(user)
         .timeout(Duration::from_secs(15 * 60))
-        .await;
-    submission
+        .stream();
+    respond(EventModal::create(defaults, custom_id)).await?;
+
+    submissions
+        .next()
+        .await
         .map(|modal| {
             let input = EventModal::parse(modal.data.clone()).map_err(Error::msg)?;
             Ok((modal, input))
@@ -171,42 +174,69 @@ pub async fn submit_create(
     };
 
     interaction.defer_ephemeral(ctx).await?;
-    let event = events::insert(
-        &data.pool,
-        &NewEvent {
-            guild_id: options.guild_id,
-            channel_id: options.channel_id,
-            creator_id,
-            details,
-            tz: options.timezone,
-            reminder_minutes: options.reminder_minutes,
-        },
-    )
-    .await?;
-    let creator_rsvp = rsvps::upsert(&data.pool, event.id, creator_id, RsvpStatus::Going)
-        .await?
-        .ok_or_else(|| anyhow!("Event {} is no longer scheduled", event.id))?;
+    let new_event = NewEvent {
+        guild_id: options.guild_id,
+        channel_id: options.channel_id,
+        creator_id,
+        details,
+        tz: options.timezone,
+        reminder_minutes: options.reminder_minutes,
+    };
+    if let Err(error) = create_event(ctx, data, interaction, &new_event).await {
+        tracing::error!(interaction_id = %interaction.id, error = %format_args!("{error:#}"), "Could not create the event");
+        interaction
+            .edit_response(
+                ctx,
+                EditInteractionResponse::new().content("Could not create the event. Try again."),
+            )
+            .await
+            .context("Could not update the deferred event form response")?;
+    }
+    Ok(())
+}
 
-    let post = CreateMessage::new()
-        .embed(render::event_embed(&event, &[creator_rsvp]))
-        .components(render::event_buttons(event.id, event.status));
-    let message = match event.channel_id.send_message(ctx, post).await {
-        Ok(message) => message,
+async fn create_event(
+    ctx: &Context,
+    data: &Data,
+    interaction: &ModalInteraction,
+    new_event: &NewEvent,
+) -> Result<(), Error> {
+    let event = events::insert(&data.pool, new_event)
+        .await
+        .context("Could not insert the event")?;
+    let link = match publish_event(ctx, data, &event).await {
+        Ok(link) => link,
         Err(error) => {
-            tracing::error!(event_id = event.id, %error, "Could not post the event");
             if let Err(error) = events::delete(&data.pool, event.guild_id, event.id).await {
-                tracing::error!(event_id = event.id, %error, "Could not delete the unposted event");
+                tracing::error!(event_id = event.id, %error, "Could not delete the event row");
             }
-            interaction
-                .edit_response(
-                    ctx,
-                    EditInteractionResponse::new()
-                        .content("Could not post the event in the events channel."),
-                )
-                .await?;
-            return Ok(());
+            return Err(error.context(format!("Could not publish event {}", event.id)));
         }
     };
+    interaction
+        .edit_response(
+            ctx,
+            EditInteractionResponse::new().content(format!("Event created: {link}")),
+        )
+        .await
+        .context("Could not send the event confirmation")?;
+    Ok(())
+}
+
+async fn publish_event(ctx: &Context, data: &Data, event: &Event) -> Result<String, Error> {
+    let creator_rsvp = rsvps::upsert(&data.pool, event.id, event.creator_id, RsvpStatus::Going)
+        .await
+        .context("Could not save the creator's RSVP")?
+        .context("Event is no longer scheduled")?;
+
+    let post = CreateMessage::new()
+        .embed(render::event_embed(event, &[creator_rsvp]))
+        .components(render::event_buttons(event.id, event.status));
+    let message = event
+        .channel_id
+        .send_message(ctx, post)
+        .await
+        .context("Could not post the event message")?;
 
     let thread_name: String = event.title.chars().take(100).collect();
     let thread = CreateThread::new(thread_name).auto_archive_duration(AutoArchiveDuration::OneWeek);
@@ -221,21 +251,24 @@ pub async fn submit_create(
             None
         }
     };
-    events::set_discord_ids(&data.pool, event.id, message.id, thread_id).await?;
+    if let Err(error) = events::set_discord_ids(&data.pool, event.id, message.id, thread_id).await {
+        if let Some(thread_id) = thread_id
+            && let Err(error) = thread_id.delete(ctx).await
+        {
+            tracing::error!(event_id = event.id, %thread_id, %error, "Could not delete the event thread");
+        }
+        if let Err(error) = event.channel_id.delete_message(ctx, message.id).await {
+            tracing::error!(event_id = event.id, message_id = %message.id, %error, "Could not delete the event message");
+        }
+        return Err(Error::new(error).context("Could not save the event message and thread IDs"));
+    }
     if let Some(thread_id) = thread_id
-        && let Err(error) = thread_id.add_thread_member(ctx, creator_id).await
+        && let Err(error) = thread_id.add_thread_member(ctx, event.creator_id).await
     {
         tracing::warn!(event_id = event.id, %thread_id, %error, "Could not add the creator to the thread");
     }
 
-    let link = message.id.link(event.channel_id, Some(event.guild_id));
-    interaction
-        .edit_response(
-            ctx,
-            EditInteractionResponse::new().content(format!("Event created: {link}")),
-        )
-        .await?;
-    Ok(())
+    Ok(message.id.link(event.channel_id, Some(event.guild_id)))
 }
 
 pub fn parse_event_details(
@@ -246,7 +279,9 @@ pub fn parse_event_details(
     let starts_at = timeparse::parse_when(input.when.trim(), timezone, now)?;
     let duration_minutes = timeparse::parse_duration(trim_optional(input.duration.as_deref()))?;
     Ok(EventDetails {
-        title: input.title.trim().to_owned(),
+        title: trim_optional(Some(&input.title))
+            .unwrap_or("Event")
+            .to_owned(),
         description: trim_optional(input.description.as_deref()).map(str::to_owned),
         location: trim_optional(input.location.as_deref()).map(str::to_owned),
         starts_at,
@@ -294,9 +329,19 @@ mod tests {
     }
 
     #[test]
-    fn accepts_blank_title_and_drops_blank_optional_fields() {
+    fn uses_event_as_the_title_when_blank() {
         let input = EventModal {
             title: " \t ".to_owned(),
+            ..input()
+        };
+        let details = parse_event_details(&input, New_York, now()).unwrap();
+
+        assert_eq!(details.title, "Event");
+    }
+
+    #[test]
+    fn drops_blank_optional_fields() {
+        let input = EventModal {
             duration: Some(" ".to_owned()),
             location: Some(" \t".to_owned()),
             description: Some("\n ".to_owned()),
@@ -304,7 +349,6 @@ mod tests {
         };
         let details = parse_event_details(&input, New_York, now()).unwrap();
 
-        assert_eq!(details.title, "");
         assert_eq!(details.duration_minutes, None);
         assert_eq!(details.location, None);
         assert_eq!(details.description, None);
