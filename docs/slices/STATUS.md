@@ -1,7 +1,7 @@
 # Slice status
 
 Local repo, no remote. Workers commit on `fs/rally-sNN-<name>` branches. The orchestrator merges into `main`.
-Model split: 50% `claude-sonnet-5-5`, 50% `gpt-6.2-sol`. Reviews use the other model.
+Model split: 50% `claude-sonnet-5-5`, 50% `gpt-6.2-sol`, rebalanced by 5-hour usage (`~/.cache/rally-orch/usage.py`). Reviews use the other model.
 
 | Slice | Model | Reviewer | State | Branch | Notes |
 |---|---|---|---|---|---|
@@ -14,5 +14,5 @@ Model split: 50% `claude-sonnet-5-5`, 50% `gpt-6.2-sol`. Reviews use the other m
 | S6 /event create | sol | sonnet | merged | fs/rally-s06-event-create | Cleans up row, message, and thread on failures after defer. Blank title falls back to "Event". |
 | S7 Scheduler | sonnet | sol | merged | fs/rally-s07-scheduler | Thread retry: no locks across Discord calls; error 160004 stores thread_id = message_id. Reminders split at 90 mentions. |
 | S8 RSVP and /events | sol | sonnet | in progress | fs/rally-s08-rsvp-events | |
-| S9 Manage | sonnet | sol | in progress | fs/rally-s09-manage | |
+| S9 Manage | sol | sonnet | in progress | fs/rally-s09-manage | Moved from sonnet to sol: Claude 5h usage at 77%.  |
 | S10 Deploy | orchestrator + human | | todo | | |
