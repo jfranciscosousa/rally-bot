@@ -15,8 +15,7 @@ use super::ReminderChoice;
     slash_command,
     guild_only,
     ephemeral,
-    default_member_permissions = "ADMINISTRATOR",
-    required_permissions = "ADMINISTRATOR"
+    default_member_permissions = "ADMINISTRATOR"
 )]
 pub async fn settings(
     ctx: CommandContext<'_>,
@@ -81,7 +80,12 @@ fn build_patch(
     reminder: Option<ReminderChoice>,
 ) -> Result<SettingsPatch, String> {
     let default_tz = match timezone {
-        Some(name) => Some(Tz::from_str(name).map_err(|_| format!("Unknown timezone: {name}"))?),
+        Some(name) => Some(Tz::from_str(name).map_err(|_| {
+            format!(
+                "Unknown timezone: {}",
+                name.chars().take(100).collect::<String>()
+            )
+        })?),
         None => None,
     };
     Ok(SettingsPatch {
