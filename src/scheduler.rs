@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
-use serenity::all::{ChannelId, CreateMessage, EditMessage, Http, MessageId};
+use serenity::all::{ChannelId, CreateMessage, EditMessage, Http, MessageId, UserId};
 use sqlx::PgPool;
 
 use crate::Error;
@@ -37,6 +37,10 @@ pub trait DiscordActions: Send + Sync {
         message_id: MessageId,
         title: &str,
     ) -> Result<ChannelId, Error>;
+
+    /// Add a user to a thread. Used after a thread retry for the creator and
+    /// for Going and Maybe users.
+    async fn add_thread_member(&self, thread_id: ChannelId, user_id: UserId) -> Result<(), Error>;
 }
 
 #[serenity::async_trait]
@@ -68,6 +72,10 @@ impl DiscordActions for Http {
         message_id: MessageId,
         title: &str,
     ) -> Result<ChannelId, Error> {
+        todo!()
+    }
+
+    async fn add_thread_member(&self, thread_id: ChannelId, user_id: UserId) -> Result<(), Error> {
         todo!()
     }
 }

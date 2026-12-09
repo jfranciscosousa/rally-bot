@@ -18,3 +18,25 @@ pub enum ReminderChoice {
     #[name = "none"]
     None = 0,
 }
+
+#[allow(dead_code)] // S5 and S6 remove this allowance when they use it.
+impl ReminderChoice {
+    /// Reminder minutes for storage. The "none" choice is None.
+    pub fn minutes(self) -> Option<i32> {
+        match self {
+            Self::None => None,
+            other => Some(other as i32),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReminderChoice;
+
+    #[test]
+    fn reminder_choice_minutes() {
+        assert_eq!(ReminderChoice::Hour1.minutes(), Some(60));
+        assert_eq!(ReminderChoice::None.minutes(), None);
+    }
+}
