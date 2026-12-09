@@ -1,0 +1,40 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/rally
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: rally
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rally"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features postgres,rustls
+      - run: cargo sqlx migrate run
+      - run: cargo clippy --locked --all-targets --message-format short -- -D warnings
+      - run: cargo test --locked --message-format short
+      - run: cargo sqlx prepare --check
+      - name: Smoke-test the Docker build
+        if: ${{ hashFiles('Dockerfile') != '' }}
+        run: docker build .
