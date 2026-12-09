@@ -35,6 +35,12 @@ jobs:
       - run: cargo clippy --locked --all-targets --message-format short -- -D warnings
       - run: cargo test --locked --message-format short
       - run: cargo sqlx prepare --check
-      - name: Smoke-test the Docker build
+      - name: Smoke-test the Docker image
         if: ${{ hashFiles('Dockerfile') != '' }}
-        run: docker build .
+        run: |
+          docker build --tag rally-bot:smoke .
+          status=0
+          output=$(timeout 30s docker run --rm --network none rally-bot:smoke 2>&1) || status=$?
+          printf '%s\n' "$output"
+          test "$status" -eq 1
+          grep -Fxq 'Invalid configuration: DISCORD_TOKEN is required and must not be empty' <<< "$output"
