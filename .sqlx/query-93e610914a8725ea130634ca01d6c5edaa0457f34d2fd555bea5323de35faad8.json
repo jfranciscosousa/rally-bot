@@ -1,0 +1,80 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO guild_settings AS g\n             (guild_id, events_channel_id, default_tz, default_reminder_minutes)\n           VALUES ($1, $2, COALESCE($3::text, 'Europe/Lisbon'),\n                   CASE WHEN $4::bool THEN $5::int4 ELSE 60 END)\n           ON CONFLICT (guild_id) DO UPDATE SET\n             events_channel_id = COALESCE($2, g.events_channel_id),\n             default_tz = COALESCE($3::text, g.default_tz),\n             default_reminder_minutes =\n               CASE WHEN $4::bool THEN $5::int4 ELSE g.default_reminder_minutes END,\n             updated_at = now()\n           RETURNING guild_id, events_channel_id, default_tz,\n                     default_reminder_minutes, updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "guild_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "guild_settings",
+            "name": "guild_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "events_channel_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "guild_settings",
+            "name": "events_channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "default_tz",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "guild_settings",
+            "name": "default_tz"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "default_reminder_minutes",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "guild_settings",
+            "name": "default_reminder_minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "guild_settings",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Bool",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "93e610914a8725ea130634ca01d6c5edaa0457f34d2fd555bea5323de35faad8"
+}

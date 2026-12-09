@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO rsvps (event_id, user_id, status)\n           SELECT id, $2, $3 FROM events WHERE id = $1 AND status = 'scheduled' FOR SHARE\n           ON CONFLICT (event_id, user_id)\n           DO UPDATE SET status = EXCLUDED.status, updated_at = now()\n           RETURNING event_id, user_id, status AS \"status: RsvpStatus\", updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "event_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "rsvps",
+            "name": "event_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "rsvps",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "status: RsvpStatus",
+        "type_info": {
+          "Custom": {
+            "name": "rsvp_status",
+            "kind": {
+              "Enum": [
+                "going",
+                "maybe",
+                "no"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "rsvps",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "rsvps",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        {
+          "Custom": {
+            "name": "rsvp_status",
+            "kind": {
+              "Enum": [
+                "going",
+                "maybe",
+                "no"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d782ab49ca3f5a25ac638e53a662bb9ccf105efdabab8ee117651deedd675e67"
+}

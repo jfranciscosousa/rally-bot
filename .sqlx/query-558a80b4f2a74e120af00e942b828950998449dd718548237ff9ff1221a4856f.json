@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT guild_id, events_channel_id, default_tz, default_reminder_minutes, updated_at\n         FROM guild_settings WHERE guild_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "guild_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "guild_settings",
+            "name": "guild_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "events_channel_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "guild_settings",
+            "name": "events_channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "default_tz",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "guild_settings",
+            "name": "default_tz"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "default_reminder_minutes",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "guild_settings",
+            "name": "default_reminder_minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "guild_settings",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "558a80b4f2a74e120af00e942b828950998449dd718548237ff9ff1221a4856f"
+}
