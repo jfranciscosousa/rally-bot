@@ -229,7 +229,7 @@ pub async fn set_discord_ids(
 }
 
 /// Update the editable fields. Clear reminded_at only if starts_at changes.
-/// Return None if the row is missing or cancelled.
+/// Return None if the row is missing or not scheduled.
 pub async fn edit(
     pool: &PgPool,
     guild_id: GuildId,
@@ -243,7 +243,7 @@ pub async fn edit(
              title = $3, description = $4, location = $5,
              reminded_at = CASE WHEN starts_at IS DISTINCT FROM $6 THEN NULL ELSE reminded_at END,
              starts_at = $6, duration_minutes = $7, updated_at = now()
-           WHERE id = $1 AND guild_id = $2 AND status <> 'cancelled'
+           WHERE id = $1 AND guild_id = $2 AND status = 'scheduled'
            RETURNING id, guild_id, channel_id, message_id, thread_id, creator_id,
              title, description, location, starts_at, duration_minutes, tz,
              reminder_minutes, status AS "status: EventStatus", reminded_at,
