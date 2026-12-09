@@ -22,5 +22,5 @@ FROM scratch
 COPY --from=builder /app/target/x86_64-unknown-linux-musl/release/rally-bot /bot
 USER 10001:10001
 EXPOSE 8080
-HEALTHCHECK CMD ["/bot", "healthcheck"]
+HEALTHCHECK --start-period=30s CMD ["/bot", "healthcheck"]
 ENTRYPOINT ["/bot"]
