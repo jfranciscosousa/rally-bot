@@ -5,7 +5,7 @@ Model split: 50% `claude-sonnet-5-5`, 50% `gpt-6.2-sol`. Reviews use the other m
 
 | Slice | Model | Reviewer | State | Branch | Notes |
 |---|---|---|---|---|---|
-| S0 Skeleton | sol | sonnet | running | | |
+| S0 Skeleton | sol | sonnet | todo | | |
 | S1 Time parsing | sonnet | sol | todo | | |
 | S2 Render | sol | sonnet | todo | | |
 | S3 DB layer | sonnet | sol | todo | | |

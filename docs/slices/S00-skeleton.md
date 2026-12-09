@@ -10,7 +10,7 @@ You are the only slice that reads `docs/PLAN.md` in full. Read it first.
 
 - Local Postgres for development and tests: `postgres://postgres@127.0.0.1:5433/rally` (trust auth, no password). `sqlx::test` can create test databases on this server.
 - Docker is NOT installed on this machine. Write `docker-compose.yml` for other machines, but do not try to run it.
-- `sqlx-cli` is being installed with `cargo install` at the start of this slice. If `cargo sqlx` is not available yet, wait for it (check `/tmp/sqlx-install.log`). Do not start a second install.
+- `sqlx-cli` 0.9.1 is installed (`cargo sqlx`).
 - There is no Git remote. Commit on your branch. Do not push.
 
 ## You own
