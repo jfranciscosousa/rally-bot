@@ -1,35 +1,44 @@
-# Rally worker guide
+# Rally
 
-Rust 2024; poise and Serenity; PostgreSQL and SQLx; Tokio; rustls. The repo
-is hosted on GitHub. Commit on your slice branch. Do not push or
-merge into `master`.
+Rally is a Discord bot that helps a friend group plan events. One instance serves many servers.
 
-## Module map
+- A member creates an event with `/event`. Rally posts an embed with RSVP buttons: Going, Maybe, and Not going.
+- Rally opens a thread for each event. Members who RSVP join the thread.
+- Rally sends reminders and closes ended events on a schedule.
+- Admins choose the events channel, timezone, and default reminder with `/settings`.
+- A public homepage at `/` links to the Discord invite. `/health` serves health checks.
+
+Goal: a small, reliable bot that is simple to run and maintain.
+
+Stack: Rust 2024; poise and Serenity; PostgreSQL and SQLx; Tokio; axum; rustls.
+The repository is hosted on GitHub. See `docs/PLAN.md` for the full design.
+
+## Layout
 
 - `src/main.rs`: Startup, shared state, and Discord event wiring.
 - `src/config.rs`: Environment variables.
-- `src/commands/`: The settings, event, and events slash commands.
-- `src/interactions/`: Component IDs, router, RSVP, manage, and retry handlers.
+- `src/commands/`: Slash commands.
+- `src/interactions/`: Button handlers and routing by custom ID.
 - `src/db/`: Domain types, SQLx queries, and scheduler claims.
-- `src/render.rs`: Pure embed and button builders.
-- `src/timeparse.rs`: Pure date and duration parsers.
-- `src/scheduler.rs`: Poll loop, jobs, and a Discord action trait for tests.
-- `src/health.rs`: Health endpoint and healthcheck command.
-- `migrations/` and `.sqlx/`: PostgreSQL schema and offline query metadata.
+- `src/render.rs`: Embed and button builders.
+- `src/timeparse.rs`: Date and duration parsers.
+- `src/scheduler.rs`: Reminders and event jobs.
+- `src/health.rs`: Web server and `/health`.
+- `src/homepage.rs` and `src/homepage.html`: Homepage and invite link.
+- `migrations/` and `.sqlx/`: Schema and offline query metadata.
 
 ## Conventions
 
-- Use `anyhow` in handlers and `thiserror` in `db/` and `timeparse`.
+- Use `anyhow` in handlers. Use `thiserror` in `db/` and `timeparse`.
 - Do not use `unwrap()` outside tests.
 - Use Serenity types for Discord IDs and `i64` in PostgreSQL. Convert in `db/`.
-- Use compile-time checked SQLx queries and commit their `.sqlx/` data.
+- Use compile-time checked SQLx queries. Commit the `.sqlx/` data.
 - Route buttons by custom ID. Do not use button collectors.
+- Use `--message-format short` for Cargo output.
 
 ## Local checks
 
 Local Postgres uses trust authentication on port 5433. Docker is not installed.
-Use the same server in all worktrees. Each `#[sqlx::test]` creates a separate
-database.
 
 ```sh
 export DATABASE_URL=postgres://postgres@127.0.0.1:5433/rally
@@ -41,8 +50,7 @@ If the server is down, start it:
 pg_ctl -D ~/.local/share/postgres-rally -o "-p 5433 -k /tmp -c listen_addresses=127.0.0.1" -l ~/.local/share/postgres-rally/server.log start
 ```
 
-Run the migrations with `cargo sqlx migrate run` before checking queries.
-Each gate must pass before you hand back a slice:
+Run `cargo sqlx migrate run`. Then make sure all of these pass before you commit:
 
 ```sh
 cargo fmt --check
@@ -50,11 +58,3 @@ cargo clippy --all-targets --message-format short -- -D warnings
 cargo test
 cargo sqlx prepare --check
 ```
-
-## Slice scope
-
-- Read your slice brief and the files you own. Do not read the full repo.
-- Find symbols with `ast-grep` or `rg`. Read files with offset and limit.
-- Use `--message-format short` for Cargo output. Do not paste full build logs
-  into reports.
-- Edit only files owned by your slice. Request contract changes in your report.
