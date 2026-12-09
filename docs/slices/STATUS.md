@@ -10,7 +10,7 @@ Model split: 50% `claude-sonnet-5-5`, 50% `gpt-6.2-sol`. Reviews use the other m
 | S2 Render | sol | sonnet | merged | fs/rally-s02-render | |
 | S3 DB layer | sonnet | sol | merged | fs/rally-s03-db | Reminder and archive claims require thread_id; claims roll back on row conversion errors. |
 | S4 Health and Docker | sol | sonnet | merged | fs/rally-s04-health-docker | Image not built locally (no Docker, no musl gcc). Verify size in CI or S10. |
-| S5 /settings | sonnet | sol | in progress | fs/rally-s05-settings | |
+| S5 /settings | sonnet | sol | merged | fs/rally-s05-settings | Dropped poise required_permissions; runtime check gives the admin message. |
 | S6 /event create | sol | sonnet | in progress | fs/rally-s06-event-create | |
 | S7 Scheduler | sonnet | sol | in progress | fs/rally-s07-scheduler | |
 | S8 RSVP and /events | sol | sonnet | todo | | |
