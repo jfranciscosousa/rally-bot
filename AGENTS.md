@@ -1,8 +1,8 @@
 # Rally worker guide
 
 Rust 2024; poise and Serenity; PostgreSQL and SQLx; Tokio; rustls. The repo
-is local and has no Git remote. Commit on your slice branch. Do not push or
-merge into `main`.
+is hosted on GitHub. Commit on your slice branch. Do not push or
+merge into `master`.
 
 ## Module map
 

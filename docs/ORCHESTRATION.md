@@ -108,7 +108,7 @@ The brief must paste the spec and the contracts in full, so the worker does not 
 
 ## Orchestrator procedure
 
-1. **Repo:** local only at `~/Projects/rally-bot` (no remote yet). Workers commit on their branch and report the branch and head SHA instead of a PR URL. The orchestrator merges into `main` locally. Local Postgres for Rally: `postgres://postgres@127.0.0.1:5433/rally` (trust auth). Docker is not installed. If Postgres is down, start it with `pg_ctl -D ~/.local/share/postgres-rally -o "-p 5433 -k /tmp -c listen_addresses=127.0.0.1" -l ~/.local/share/postgres-rally/server.log start`.
+1. **Repo:** local checkout at `~/Projects/rally-bot` with a private GitHub remote. Workers commit on their branch and report the branch and head SHA instead of a PR URL. The orchestrator merges into `master` locally. Local Postgres for Rally: `postgres://postgres@127.0.0.1:5433/rally` (trust auth). Docker is not installed. If Postgres is down, start it with `pg_ctl -D ~/.local/share/postgres-rally -o "-p 5433 -k /tmp -c listen_addresses=127.0.0.1" -l ~/.local/share/postgres-rally/server.log start`.
 2. **S0:** run it as one worker on a strong model. This slice sets every contract, so the orchestrator reviews the full S0 diff personally. This is the only full review the orchestrator does.
 3. **After S0 merges:** write the briefs for S1–S10 from the merged signatures, then commit them.
 4. **For each wave:**
@@ -117,7 +117,7 @@ The brief must paste the spec and the contracts in full, so the worker does not 
    3. Fix small findings yourself. Send large findings back as a new worker task.
    4. Merge in slice-number order. Rebase the remaining branches if necessary. `.sqlx/` files have one file per query hash, so conflicts are rare.
    5. Update `docs/slices/STATUS.md`.
-5. **Contract change requests:** the orchestrator decides. If a change is accepted, the orchestrator makes it on `main` before the next wave starts and updates the affected briefs.
+5. **Contract change requests:** the orchestrator decides. If a change is accepted, the orchestrator makes it on `master` before the next wave starts and updates the affected briefs.
 
 ### Orchestrator context rules
 

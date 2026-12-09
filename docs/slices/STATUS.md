@@ -1,6 +1,6 @@
 # Slice status
 
-Local repo, no remote. Workers commit on `fs/rally-sNN-<name>` branches. The orchestrator merges into `main`.
+Workers commit locally on `fs/rally-sNN-<name>` branches. The orchestrator merges into `master`.
 Model split: 50% `claude-sonnet-5-5`, 50% `gpt-6.2-sol`, rebalanced by 5-hour usage (`~/.cache/rally-orch/usage.py`). Reviews use the other model.
 
 | Slice | Model | Reviewer | State | Branch | Notes |
