@@ -20,8 +20,44 @@ pub enum TimeParseError {
 
 const MAX_DURATION_MINUTES: u64 = 7 * 24 * 60;
 
+/// Normalize input for interim. Return None for input that interim could
+/// panic on or that carries its own offset or zone. The event timezone is the
+/// only zone source.
+fn normalize_when(input: &str) -> Option<String> {
+    let lower = input.to_ascii_lowercase();
+    // interim asserts lowercase ASCII internally and panics on other input.
+    // Panics abort the process in release builds.
+    let allowed =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | ':' | '-' | '/' | '.' | ',');
+    if !lower.chars().all(|c| c.is_ascii_whitespace() || allowed(c)) {
+        return None;
+    }
+    let has_zone = lower.split_whitespace().any(|token| {
+        matches!(token, "z" | "utc" | "gmt")
+            || token.starts_with('-')
+            || (token.ends_with('z')
+                && token
+                    .chars()
+                    .rev()
+                    .nth(1)
+                    .is_some_and(|c| c.is_ascii_digit()))
+            || token.ends_with("utc")
+            || token.ends_with("gmt")
+            || (token.contains(':') && token.contains('-'))
+            || token
+                .char_indices()
+                .any(|(i, c)| c == '-' && token[..i].ends_with(|p: char| p.is_ascii_alphabetic()))
+    });
+    if has_zone {
+        return None;
+    }
+    Some(lower.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 /// Parse English relative or absolute input in the given timezone and return
 /// UTC. Use now as the reference and reject results at or before now.
+// S6 removes this allowance when it calls the parser.
+#[allow(dead_code)]
 pub fn parse_when(
     input: &str,
     tz: Tz,
@@ -31,10 +67,11 @@ pub fn parse_when(
     if input.is_empty() {
         return Err(TimeParseError::InvalidWhen);
     }
+    let normalized = normalize_when(input).ok_or(TimeParseError::InvalidWhen)?;
     // interim accepts "2 hours" but not "in 2 hours".
-    let input = match input.strip_prefix("in ") {
-        Some(rest) if !rest.trim().is_empty() => rest.trim(),
-        _ => input,
+    let input = match normalized.strip_prefix("in ") {
+        Some(rest) if !rest.is_empty() => rest,
+        _ => normalized.as_str(),
     };
     // Parse against a UTC-tagged wall clock so interim never resolves DST
     // gaps or overlaps itself. We localize the naive result below.
@@ -54,6 +91,8 @@ pub fn parse_when(
 }
 
 /// Parse an optional humantime duration to whole minutes. Blank input is None.
+// S6 removes this allowance when it calls the parser.
+#[allow(dead_code)]
 pub fn parse_duration(input: Option<&str>) -> Result<Option<i32>, TimeParseError> {
     let Some(input) = input.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -124,6 +163,53 @@ mod tests {
             parse_when("2026-12-20 21:00", New_York, now()),
             Ok(utc(2026, 12, 21, 2, 0))
         );
+    }
+
+    #[test]
+    fn uppercase_and_odd_input_does_not_panic() {
+        let ok = utc(2026, 12, 20, 9, 0);
+        for input in ["2026-12-20 9 AM", "2026-12-20 9 Am", "2026-12-20 9 pM"] {
+            let r = parse_when(input, Lisbon, now());
+            assert!(r == Ok(ok) || r == Ok(utc(2026, 12, 20, 21, 0)), "{input}");
+        }
+        assert!(parse_when("Friday 8PM", Lisbon, now()).is_ok());
+        for input in ["ünï 9am", "friday 8 p.m.", "9 ß", "tomorrow\u{0}", "😀"] {
+            assert_eq!(
+                parse_when(input, Lisbon, now()),
+                Err(TimeParseError::InvalidWhen),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_offset_or_zone_rejected() {
+        for input in [
+            "2026-12-20 21:00:00+02:00",
+            "2026-12-20 21:00:00-02:00",
+            "2026-12-20 21:00 -0200",
+            "2026-12-20 21:00Z",
+            "2026-12-20 21:00 Z",
+            "2026-12-20 21:00 UTC",
+            "2026-12-20 21:00 utc",
+            "2026-12-20 21:00 GMT",
+            "tomorrow 9am-02:00",
+        ] {
+            assert_eq!(
+                parse_when(input, Lisbon, now()),
+                Err(TimeParseError::InvalidWhen),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn in_prefix_is_case_and_whitespace_insensitive() {
+        let expected = parse_when("in 2 hours", Lisbon, now());
+        assert!(expected.is_ok());
+        for input in ["In 2 hours", "IN 2 HOURS", "in\t2 hours", "  in   2 hours "] {
+            assert_eq!(parse_when(input, Lisbon, now()), expected, "{input}");
+        }
     }
 
     #[test]
