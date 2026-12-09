@@ -51,7 +51,41 @@ fn normalize_when(input: &str) -> Option<String> {
     if has_zone {
         return None;
     }
-    Some(lower.split_whitespace().collect::<Vec<_>>().join(" "))
+    let mut tokens: Vec<String> = lower
+        .split_whitespace()
+        .map(|token| strip_ordinal(token).to_owned())
+        .collect();
+    // interim reads "december 31" but not "31 december" without a year.
+    if tokens.len() >= 2 && is_day(&tokens[0]) && is_month(tokens[1].trim_end_matches(',')) {
+        tokens.swap(0, 1);
+    }
+    Some(tokens.join(" "))
+}
+
+/// Turn "31st" into "31". Leave other tokens unchanged.
+fn strip_ordinal(token: &str) -> &str {
+    let digits = token.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == ',');
+    let suffix = &token[digits.len()..];
+    let suffix = suffix.trim_end_matches(',');
+    if !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit())
+        && matches!(suffix, "st" | "nd" | "rd" | "th")
+    {
+        digits
+    } else {
+        token
+    }
+}
+
+fn is_day(token: &str) -> bool {
+    token.parse::<u32>().is_ok_and(|d| (1..=31).contains(&d))
+}
+
+fn is_month(token: &str) -> bool {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    token.len() >= 3 && MONTHS.iter().any(|m| token.starts_with(m))
 }
 
 /// Parse English relative or absolute input in the given timezone and return
@@ -159,6 +193,21 @@ mod tests {
             parse_when("2026-12-20 21:00", New_York, now()),
             Ok(utc(2026, 12, 21, 2, 0))
         );
+    }
+
+    #[test]
+    fn ordinal_and_day_first_dates() {
+        let now = now();
+        let expected = Ok(utc(2026, 12, 31, 19, 0));
+        for input in [
+            "december 31st 7pm",
+            "december 31 7pm",
+            "31 dec 7pm",
+            "31st december 7pm",
+            "31 december 19:00",
+        ] {
+            assert_eq!(parse_when(input, chrono_tz::UTC, now), expected, "{input}");
+        }
     }
 
     #[test]
