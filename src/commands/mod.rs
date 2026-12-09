@@ -19,7 +19,6 @@ pub enum ReminderChoice {
     None = 0,
 }
 
-#[allow(dead_code)] // S5 and S6 remove this allowance when they use it.
 impl ReminderChoice {
     /// Reminder minutes for storage. The "none" choice is None.
     pub fn minutes(self) -> Option<i32> {
