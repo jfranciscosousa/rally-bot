@@ -2,6 +2,7 @@ mod commands;
 mod config;
 mod db;
 mod health;
+mod homepage;
 mod interactions;
 mod render;
 mod scheduler;
@@ -104,7 +105,8 @@ async fn run() -> Result<(), Error> {
         .get_current_application_info()
         .await
         .context("Get the Discord application")?;
-    http.set_application_id(application.id);
+    let application_id = application.id;
+    http.set_application_id(application_id);
     poise::builtins::register_globally(&http, &framework.options().commands)
         .await
         .context("Register global commands")?;
@@ -117,8 +119,10 @@ async fn run() -> Result<(), Error> {
 
     let health_pool = pool.clone();
     let health_task = tokio::spawn(async move {
-        if let Err(error) = health::serve(listener, health_pool, gateway_connected).await {
-            tracing::error!(%error, "Health server stopped");
+        if let Err(error) =
+            health::serve(listener, health_pool, gateway_connected, application_id).await
+        {
+            tracing::error!(%error, "Web server stopped");
         }
     });
     let scheduler_task = tokio::spawn(scheduler::run(pool, Arc::clone(&client.http)));

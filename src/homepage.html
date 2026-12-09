@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Plan events in Discord with Rally. Collect RSVPs, send reminders, and give each event its own thread.">
+  <meta name="theme-color" content="#14111e">
+  <title>Rally — Make plans in Discord</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #14111e;
+      color: #faf7ff;
+      --muted: #c5bbd4;
+      --line: #453950;
+      --lime: #e4fa9b;
+      --lavender: #d3b9ff;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(ellipse at 86% 7%, #34244f 0, transparent 56%);
+    }
+    .shell { width: min(1120px, calc(100% - 48px)); margin-inline: auto; }
+    header, footer { display: flex; align-items: center; gap: 12px; padding-block: 24px; }
+    header { border-bottom: 1px solid var(--line); font-size: 1.25rem; font-weight: 800; }
+    .mark {
+      display: grid;
+      place-items: center;
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--lime);
+      color: #14111e;
+    }
+    .hero {
+      display: grid;
+      grid-template-columns: 1.1fr 1fr;
+      align-items: center;
+      gap: clamp(32px, 6vw, 82px);
+      padding-block: clamp(60px, 10vw, 124px);
+    }
+    .eyebrow, .preview-label {
+      color: var(--lavender);
+      font-size: .75rem;
+      font-weight: 750;
+      letter-spacing: .16em;
+      text-transform: uppercase;
+    }
+    h1 { margin: 16px 0 24px; font-size: clamp(3rem, 6vw, 5.25rem); letter-spacing: -.075em; line-height: .99; }
+    h1 span { color: var(--lime); }
+    .intro, .features p { color: var(--muted); line-height: 1.65; }
+    .intro { max-width: 38ch; margin: 0 0 28px; font-size: 1.125rem; }
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 14px 20px;
+      border-radius: 10px;
+      color: #171522;
+      background: var(--lime);
+      text-decoration: none;
+      font-weight: 800;
+    }
+    .cta:hover { background: #f0ffc2; }
+    .cta:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+    .setup { color: var(--muted); font-size: .875rem; line-height: 1.5; margin: 12px 0 0; }
+    .preview {
+      margin: 0;
+      padding: clamp(16px, 3vw, 28px);
+      border: 1px solid #5b4975;
+      border-radius: 22px;
+      background: linear-gradient(145deg, #332645, #201829);
+      box-shadow: 0 24px 60px #0e0a1680;
+    }
+    .preview-label { margin-bottom: 16px; }
+    .event { border: 1px solid var(--line); border-left: 4px solid var(--lavender); border-radius: 12px; padding: 20px; background: #181320; }
+    .event h2 { margin: 0 0 6px; font-size: 1.5rem; letter-spacing: -.025em; }
+    .time, .thread { margin: 0; color: var(--muted); font-size: .875rem; }
+    .rsvps { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 22px 0; list-style: none; }
+    .rsvps li { padding: 5px 9px; border-radius: 6px; background: #342741; color: #f0dfff; font-size: .8125rem; font-weight: 650; }
+    .rsvps li:first-child { background: #344127; color: var(--lime); }
+    .thread { border-top: 1px solid var(--line); padding-top: 14px; }
+    .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .features article { padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: #1d1727; }
+    .features h2 { margin: 0 0 6px; font-size: 1.0625rem; }
+    .features p { margin: 0; font-size: .9375rem; }
+    footer { margin-top: 36px; border-top: 1px solid var(--line); color: var(--muted); font-size: .875rem; }
+    @media (max-width: 760px) {
+      .hero { grid-template-columns: 1fr; }
+      .preview { max-width: 520px; }
+    }
+    @media (max-width: 560px) {
+      .shell { width: calc(100% - 32px); }
+      .features { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <span class="mark" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 21V4m0 1c5-4 9 4 14 0v10c-5 4-9-4-14 0"/>
+        </svg>
+      </span>
+      Rally
+    </header>
+    <main>
+      <section class="hero" aria-labelledby="headline">
+        <div>
+          <p class="eyebrow">Events for Discord</p>
+          <h1 id="headline">Make plans.<br><span>Get together.</span></h1>
+          <p class="intro">Schedule your next game night, raid, or meetup without leaving Discord.</p>
+          <a class="cta" href="{{INVITE_URL}}">Add Rally to Discord <span aria-hidden="true">↗</span></a>
+          <p class="setup">Run <code>/settings</code> after you add Rally to choose an events channel.</p>
+        </div>
+        <figure class="preview">
+          <figcaption class="preview-label">Example event</figcaption>
+          <div class="event">
+            <h2>Friday game night</h2>
+            <p class="time">Friday at 8:00 PM · 2 hours</p>
+            <ul class="rsvps" aria-label="Example RSVP counts">
+              <li>Going · 6</li>
+              <li>Maybe · 2</li>
+              <li>Not going · 1</li>
+            </ul>
+            <p class="thread"># friday-game-night</p>
+          </div>
+        </figure>
+      </section>
+      <section class="features" aria-label="Rally features">
+        <article><h2>Collect RSVPs</h2><p>See who is going, who might join, and who cannot make it.</p></article>
+        <article><h2>Send reminders</h2><p>Set a reminder for attendees before an event starts.</p></article>
+        <article><h2>Discuss each event</h2><p>Give every event its own thread for questions and updates.</p></article>
+      </section>
+    </main>
+    <footer>Rally · A Discord bot for events</footer>
+  </div>
+</body>
+</html>

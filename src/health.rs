@@ -11,6 +11,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use serenity::all::ApplicationId;
 use sqlx::PgPool;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -18,7 +19,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::Error;
+use crate::{Error, homepage};
 
 #[derive(Clone)]
 pub struct HealthState {
@@ -26,12 +27,11 @@ pub struct HealthState {
     pub gateway_connected: Arc<AtomicBool>,
 }
 
-/// Build a router with GET /health. Return 200 only when the shard is connected
-/// and SELECT 1 succeeds. Return 503 otherwise.
-pub fn router(state: HealthState) -> Router {
+fn router(state: HealthState, application_id: ApplicationId) -> Router {
     Router::new()
         .route("/health", get(health))
         .with_state(state)
+        .merge(homepage::router(application_id))
 }
 
 async fn health(
@@ -57,18 +57,21 @@ async fn health(
     )
 }
 
-/// Serve the health router on the bound internal listener.
 pub async fn serve(
     listener: TcpListener,
     pool: PgPool,
     gateway_connected: Arc<AtomicBool>,
+    application_id: ApplicationId,
 ) -> io::Result<()> {
     axum::serve(
         listener,
-        router(HealthState {
-            pool,
-            gateway_connected,
-        }),
+        router(
+            HealthState {
+                pool,
+                gateway_connected,
+            },
+            application_id,
+        ),
     )
     .await
 }
@@ -122,10 +125,13 @@ mod tests {
     #[sqlx::test]
     async fn router_checks_gateway_and_database(pool: PgPool) {
         let gateway_connected = Arc::new(AtomicBool::new(true));
-        let (port, server) = start(router(HealthState {
-            pool: pool.clone(),
-            gateway_connected: gateway_connected.clone(),
-        }))
+        let (port, server) = start(router(
+            HealthState {
+                pool: pool.clone(),
+                gateway_connected: gateway_connected.clone(),
+            },
+            ApplicationId::new(42),
+        ))
         .await;
 
         check(port).await.unwrap();
@@ -141,6 +147,39 @@ mod tests {
             "health endpoint returned status 503"
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn homepage_serves_the_guild_invite_without_a_gateway_or_database() {
+        let pool = PgPool::connect_lazy("postgres://localhost/rally").unwrap();
+        pool.close().await;
+        let (port, server) = start(router(
+            HealthState {
+                pool,
+                gateway_connected: Arc::new(AtomicBool::new(false)),
+            },
+            ApplicationId::new(42),
+        ))
+        .await;
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        server.abort();
+
+        let (headers, page) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(headers.contains("content-type: text/html; charset=utf-8"));
+        assert!(page.contains("Add Rally to Discord"));
+        assert!(page.contains(concat!(
+            "href=\"https://discord.com/oauth2/authorize?client_id=42&amp;integration_type=0",
+            "&amp;scope=bot%20applications.commands&amp;permissions=326417533952\""
+        )));
     }
 
     #[tokio::test]
