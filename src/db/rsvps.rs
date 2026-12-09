@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serenity::all::{GuildId, UserId};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 
 use super::{DbError, EventId, Result, decode_snowflake, encode_snowflake};
 
@@ -72,14 +72,14 @@ pub async fn upsert(
 }
 
 /// Return all RSVPs for one event in a stable order.
-pub async fn list(pool: &PgPool, event_id: EventId) -> Result<Vec<Rsvp>> {
+pub async fn list<'e>(executor: impl PgExecutor<'e>, event_id: EventId) -> Result<Vec<Rsvp>> {
     let rows = sqlx::query_as!(
         RsvpRow,
         r#"SELECT event_id, user_id, status AS "status: RsvpStatus", updated_at
            FROM rsvps WHERE event_id = $1 ORDER BY updated_at, user_id"#,
         event_id,
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?;
     rows.into_iter().map(Rsvp::try_from).collect()
 }

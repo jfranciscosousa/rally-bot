@@ -7,8 +7,8 @@ use poise::Modal;
 use serenity::{
     all::{
         ButtonStyle, ChannelId, Context, CreateButton, CreateInteractionResponse,
-        CreateInteractionResponseMessage, CreateMessage, EditInteractionResponse, GuildId,
-        InteractionId, ModalInteraction, UserId,
+        CreateInteractionResponseMessage, EditInteractionResponse, GuildId, InteractionId,
+        ModalInteraction, UserId,
     },
     collector::ModalInteractionCollector,
     futures::StreamExt as _,
@@ -241,9 +241,7 @@ async fn publish_event(ctx: &Context, data: &Data, event: &Event) -> Result<Stri
     .context("Could not save the creator's RSVP")?
     .context("Event is no longer scheduled")?;
 
-    let post = CreateMessage::new()
-        .embed(render::event_embed(event, &[creator_rsvp]))
-        .components(render::event_buttons(event.id, event.status));
+    let post = render::event_post(event, &[creator_rsvp]);
     let message = event
         .channel_id
         .send_message(ctx, post)
@@ -258,10 +256,9 @@ async fn publish_event(ctx: &Context, data: &Data, event: &Event) -> Result<Stri
     }
     if let Err(error) = scheduler::setup_thread(&data.pool, &*ctx.http, event.id).await {
         tracing::warn!(event_id = event.id, %error, "Could not set up the event thread");
-    } else if let Err(error) =
-        scheduler::post_thread_controls(&data.pool, &*ctx.http, event.id).await
+    } else if let Err(error) = scheduler::post_thread_event(&data.pool, &*ctx.http, event.id).await
     {
-        tracing::warn!(event_id = event.id, %error, "Could not post the thread controls");
+        tracing::warn!(event_id = event.id, %error, "Could not post the event in its thread");
     }
 
     Ok(message.id.link(event.channel_id, Some(event.guild_id)))

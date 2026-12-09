@@ -6,8 +6,8 @@ use serenity::{
     all::{
         ButtonStyle, ComponentInteraction, Context, CreateActionRow, CreateButton,
         CreateInteractionResponse, CreateInteractionResponseFollowup,
-        CreateInteractionResponseMessage, EditInteractionResponse, EditMessage, EditThread,
-        ModalInteraction, Permissions, UserId,
+        CreateInteractionResponseMessage, EditInteractionResponse, EditThread, ModalInteraction,
+        Permissions, UserId,
     },
     collector::ModalInteractionCollector,
     futures::StreamExt as _,
@@ -19,10 +19,9 @@ use crate::{
     db::{
         EventId, EventStatus,
         events::{self, Event, EventDetails},
-        rsvps,
     },
     interactions::ComponentId,
-    render, scheduler,
+    scheduler,
     timeparse::TimeParseError,
 };
 
@@ -250,8 +249,8 @@ async fn apply_edit(
         return Ok("This event can no longer be edited.");
     };
     let mut discord_failed = false;
-    if let Err(error) = refresh_message(ctx, data, &event).await {
-        tracing::error!(event_id = event.id, %error, "Could not refresh the edited event message");
+    if let Err(error) = scheduler::refresh_event_posts(&data.pool, &*ctx.http, event.id).await {
+        tracing::error!(event_id = event.id, %error, "Could not refresh the edited event posts");
         discord_failed = true;
     }
     if event.starts_at != current.starts_at
@@ -271,28 +270,6 @@ async fn apply_edit(
     } else {
         "Event updated."
     })
-}
-
-async fn refresh_message(ctx: &Context, data: &Data, event: &Event) -> Result<(), Error> {
-    let rsvps = rsvps::list(&data.pool, event.id).await?;
-    // Use the latest status in case the event was cancelled after the edit.
-    let Some(event) = events::get(&data.pool, event.guild_id, event.id).await? else {
-        return Ok(());
-    };
-    let Some(message_id) = event.message_id else {
-        return Ok(());
-    };
-    event
-        .channel_id
-        .edit_message(
-            ctx,
-            message_id,
-            EditMessage::new()
-                .embed(render::event_embed(&event, &rsvps))
-                .components(render::event_buttons(event.id, event.status)),
-        )
-        .await?;
-    Ok(())
 }
 
 pub async fn handle_cancel(
@@ -340,12 +317,8 @@ pub async fn handle_cancel(
     }
 
     let mut discord_failed = false;
-    if let Err(error) = refresh_message(ctx, data, &event).await {
-        tracing::error!(event_id, %error, "Could not update the cancelled event message");
-        discord_failed = true;
-    }
-    if let Err(error) = scheduler::refresh_thread_controls(&*ctx.http, &event).await {
-        tracing::warn!(event_id, %error, "Could not update the cancelled thread controls");
+    if let Err(error) = scheduler::refresh_event_posts(&data.pool, &*ctx.http, event.id).await {
+        tracing::error!(event_id, %error, "Could not update the cancelled event posts");
         discord_failed = true;
     }
     if let Some(thread_id) = event.thread_id {

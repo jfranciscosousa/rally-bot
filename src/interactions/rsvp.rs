@@ -1,16 +1,16 @@
 use anyhow::Context as _;
 use serenity::all::{
     ChannelId, ComponentInteraction, Context, CreateInteractionResponse,
-    CreateInteractionResponseMessage, EditMessage,
+    CreateInteractionResponseFollowup,
 };
 
 use crate::{
     Data, Error,
     db::{EventId, RsvpStatus, events, rsvps},
-    render,
+    scheduler,
 };
 
-/// Save the RSVP, refresh the event post, and add Going and Maybe users to the thread.
+/// Save the RSVP, refresh both event posts, and add Going and Maybe users to the thread.
 pub async fn handle(
     ctx: &Context,
     data: &Data,
@@ -18,6 +18,9 @@ pub async fn handle(
     event_id: EventId,
     status: RsvpStatus,
 ) -> Result<(), Error> {
+    interaction
+        .create_response(ctx, CreateInteractionResponse::Acknowledge)
+        .await?;
     match update_rsvp(ctx, data, interaction, event_id, status).await {
         Ok(Some(thread_id)) => {
             let user_id = interaction.user.id;
@@ -45,49 +48,27 @@ async fn update_rsvp(
 ) -> Result<Option<ChannelId>, Error> {
     let guild_id = interaction.guild_id.context("RSVP requires a guild")?;
     let saved = rsvps::upsert(&data.pool, guild_id, event_id, interaction.user.id, status).await?;
-    let event = if saved.is_some() {
-        events::get(&data.pool, guild_id, event_id).await?
-    } else {
-        None
-    };
-    let Some(event) = event else {
+    if saved.is_none() {
         reply_ephemeral(ctx, interaction, "This event is closed for RSVPs.").await?;
         return Ok(None);
-    };
-
-    let rsvps = rsvps::list(&data.pool, event_id).await?;
-    let embed = render::event_embed(&event, &rsvps);
-    let buttons = render::event_buttons(event.id, event.status);
-    if interaction.channel_id == event.channel_id {
-        interaction
-            .create_response(
-                ctx,
-                CreateInteractionResponse::UpdateMessage(
-                    CreateInteractionResponseMessage::new()
-                        .embed(embed)
-                        .components(buttons),
-                ),
-            )
-            .await?;
-    } else {
-        reply_ephemeral(ctx, interaction, "RSVP saved.").await?;
-        if let Some(message_id) = event.message_id
-            && let Err(error) = event
-                .channel_id
-                .edit_message(
-                    ctx,
-                    message_id,
-                    EditMessage::new().embed(embed).components(buttons),
-                )
-                .await
-        {
-            tracing::warn!(event_id, %error, "Could not refresh the event post after a thread RSVP");
-        }
     }
 
-    Ok(event
-        .thread_id
-        .filter(|_| matches!(status, RsvpStatus::Going | RsvpStatus::Maybe)))
+    if let Err(error) = scheduler::refresh_event_posts(&data.pool, &*ctx.http, event_id).await {
+        tracing::warn!(event_id, %error, "Could not refresh the event posts after an RSVP");
+        reply_ephemeral(
+            ctx,
+            interaction,
+            "RSVP saved, but I could not update both event posts.",
+        )
+        .await?;
+    }
+
+    if matches!(status, RsvpStatus::Going | RsvpStatus::Maybe) {
+        let event = events::get(&data.pool, guild_id, event_id).await?;
+        Ok(event.and_then(|event| event.thread_id))
+    } else {
+        Ok(None)
+    }
 }
 
 async fn reply_ephemeral(
@@ -96,13 +77,12 @@ async fn reply_ephemeral(
     content: &str,
 ) -> serenity::Result<()> {
     interaction
-        .create_response(
+        .create_followup(
             ctx,
-            CreateInteractionResponse::Message(
-                CreateInteractionResponseMessage::new()
-                    .content(content)
-                    .ephemeral(true),
-            ),
+            CreateInteractionResponseFollowup::new()
+                .content(content)
+                .ephemeral(true),
         )
-        .await
+        .await?;
+    Ok(())
 }

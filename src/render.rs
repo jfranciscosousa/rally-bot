@@ -1,6 +1,7 @@
 use serenity::{
     all::{
-        ButtonStyle, CreateActionRow, CreateButton, CreateEmbed, CreateEmbedFooter, ReactionType,
+        ButtonStyle, CreateActionRow, CreateButton, CreateEmbed, CreateEmbedFooter, CreateMessage,
+        ReactionType,
     },
     constants::EMBED_MAX_LENGTH,
 };
@@ -17,10 +18,12 @@ const RSVP_OPTIONS: [(RsvpStatus, &str, &str, ButtonStyle); 3] = [
     (RsvpStatus::No, "❌", "Not going", ButtonStyle::Secondary),
 ];
 
-#[allow(
-    dead_code,
-    reason = "Event handlers use this builder after integration."
-)]
+pub fn event_post(event: &Event, rsvps: &[Rsvp]) -> CreateMessage {
+    CreateMessage::new()
+        .embed(event_embed(event, rsvps))
+        .components(event_buttons(event.id, event.status))
+}
+
 pub fn event_embed(event: &Event, rsvps: &[Rsvp]) -> CreateEmbed {
     let title = truncate(&event.title, 256);
     let (footer, color) = match event.status {

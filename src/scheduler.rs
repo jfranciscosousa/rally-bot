@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use crate::{
     Error,
     db::{
-        Event, EventId, EventStatus,
+        Event, EventId,
         events::{self, DueReminder},
         rsvps::{self, Rsvp, RsvpStatus},
     },
@@ -144,8 +144,8 @@ pub async fn run_once(
         ("endings", end_events(pool, discord, now).await),
         ("archives", archive_threads(pool, discord, now).await),
         (
-            "thread controls",
-            backfill_thread_controls(pool, discord, now).await,
+            "thread event posts",
+            backfill_thread_events(pool, discord, now).await,
         ),
     ];
     let mut first_error = None;
@@ -161,35 +161,39 @@ pub async fn run_once(
     }
 }
 
-async fn backfill_thread_controls(
+async fn backfill_thread_events(
     pool: &PgPool,
     discord: &impl DiscordActions,
     now: DateTime<Utc>,
 ) -> Result<(), Error> {
     let mut first_error = None;
     for id in events::list_missing_thread_controls(pool, now, BATCH_LIMIT).await? {
-        if let Err(error) = post_thread_controls(pool, discord, id).await {
-            tracing::warn!(event_id = id, ?error, "Could not post the thread controls");
+        if let Err(error) = post_thread_event(pool, discord, id).await {
+            tracing::warn!(
+                event_id = id,
+                ?error,
+                "Could not post the event in its thread"
+            );
             first_error.get_or_insert(error);
         }
     }
     first_error.map_or(Ok(()), Err)
 }
 
-pub async fn post_thread_controls(
+pub async fn post_thread_event(
     pool: &PgPool,
     discord: &impl DiscordActions,
     event_id: EventId,
 ) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    let Some(thread_id) = events::claim_thread_controls(&mut tx, event_id).await? else {
+    let Some(event) = events::claim_thread_event_post(&mut tx, event_id).await? else {
         return Ok(());
     };
-    // The starter message is a preview of the parent post. Only a native
-    // thread message can provide working controls here.
-    let message = CreateMessage::new()
-        .content("Event controls:")
-        .components(render::event_buttons(event_id, EventStatus::Scheduled))
+    let Some(thread_id) = event.thread_id else {
+        return Ok(());
+    };
+    let rsvps = rsvps::list(&mut *tx, event_id).await?;
+    let message = render::event_post(&event, &rsvps)
         .nonce(Nonce::String(format!("rsvp:{event_id}")))
         .enforce_nonce(true);
     // Bound the time we hold the event lock across the Discord request.
@@ -365,7 +369,7 @@ async fn end_events(
     let ended = events::claim_due_endings(pool, now, BATCH_LIMIT).await?;
     let mut first_error = None;
     for event in ended {
-        if let Err(error) = end_event(pool, discord, &event).await {
+        if let Err(error) = refresh_event_posts(pool, discord, event.id).await {
             tracing::warn!(event_id = event.id, ?error, "ending update failed");
             first_error.get_or_insert(error);
         }
@@ -373,38 +377,41 @@ async fn end_events(
     first_error.map_or(Ok(()), Err)
 }
 
-async fn end_event(
+pub async fn refresh_event_posts(
     pool: &PgPool,
     discord: &impl DiscordActions,
-    event: &Event,
+    event_id: EventId,
 ) -> Result<(), Error> {
+    // Serialize updates so both posts receive the latest RSVP counts and event status.
+    let mut tx = pool.begin().await?;
+    let Some(event) = events::lock_event_posts(&mut tx, event_id).await? else {
+        return Ok(());
+    };
     let Some(message_id) = event.message_id else {
         return Ok(());
     };
-    let rsvps = rsvps::list(pool, event.id).await?;
+    let rsvps = rsvps::list(&mut *tx, event_id).await?;
     let message = EditMessage::new()
-        .embed(render::event_embed(event, &rsvps))
-        .components(render::event_buttons(event.id, EventStatus::Ended));
-    let (parent, thread) = tokio::join!(
-        discord.edit_event_message(event.channel_id, message_id, message),
-        refresh_thread_controls(discord, event),
-    );
-    parent.and(thread)
-}
-
-pub async fn refresh_thread_controls(
-    discord: &impl DiscordActions,
-    event: &Event,
-) -> Result<(), Error> {
-    if let Some((thread_id, message_id)) = event.thread_id.zip(event.thread_controls_message_id) {
-        discord
-            .edit_event_message(
-                thread_id,
-                message_id,
-                EditMessage::new().components(render::event_buttons(event.id, event.status)),
-            )
-            .await?;
-    }
+        .embed(render::event_embed(&event, &rsvps))
+        .components(render::event_buttons(event.id, event.status));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let parent = discord.edit_event_message(event.channel_id, message_id, message.clone());
+        let thread = async {
+            if let Some((thread_id, message_id)) =
+                event.thread_id.zip(event.thread_controls_message_id)
+            {
+                // Clear the label on older posts that had buttons but no embed.
+                discord
+                    .edit_event_message(thread_id, message_id, message.content(""))
+                    .await?;
+            }
+            Ok(())
+        };
+        let (parent, thread) = tokio::join!(parent, thread);
+        parent.and(thread)
+    })
+    .await??;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -436,7 +443,10 @@ mod tests {
     use serenity::all::GuildId;
 
     use super::*;
-    use crate::db::events::{EventDetails, NewEvent};
+    use crate::db::{
+        EventStatus,
+        events::{EventDetails, NewEvent},
+    };
 
     #[derive(Debug, PartialEq)]
     enum Call {
@@ -687,11 +697,17 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn backfills_native_controls_once_and_disables_rsvps_on_end(pool: PgPool) {
+    async fn posts_full_event_in_thread_once_and_disables_rsvps_on_end(pool: PgPool) {
         let event = make(&pool, t0(), 4, Some(5), None).await;
         let fake = Fake::default();
         let thread = ChannelId::new(5);
         let controls_message = MessageId::new(1_005);
+
+        rsvps::upsert(&pool, GUILD, event.id, event.creator_id, RsvpStatus::Going)
+            .await
+            .unwrap();
+        let attendees = rsvps::list(&pool, event.id).await.unwrap();
+        let original = serenity::json::to_value(render::event_post(&event, &attendees)).unwrap();
 
         for now in [t0() - Dur::hours(1), t0(), t0() + Dur::hours(1)] {
             run_once(&pool, &fake, now).await.unwrap();
@@ -702,27 +718,66 @@ mod tests {
         assert_eq!(fake.count(|call| *call == Call::Controls(thread)), 1);
         assert!(fake.starters.lock().unwrap().is_empty());
         let controls = fake.controls.lock().unwrap();
-        assert_eq!(
-            controls[0]["components"],
-            serenity::json::to_value(render::event_buttons(event.id, EventStatus::Scheduled),)
-                .unwrap()
-        );
+        assert_eq!(controls[0]["embeds"], original["embeds"]);
+        assert_eq!(controls[0]["components"], original["components"]);
+        assert!(controls[0]["content"].is_null());
 
         let edits = fake.edits.lock().unwrap();
         assert_eq!(edits.len(), 2);
-        assert!(
-            edits.iter().any(|(channel, id, _)| {
-                (*channel, *id) == (event.channel_id, MessageId::new(4))
-            })
-        );
+        let (_, _, parent) = edits
+            .iter()
+            .find(|(channel, id, _)| (*channel, *id) == (event.channel_id, MessageId::new(4)))
+            .unwrap();
         let (_, _, edit) = edits
             .iter()
             .find(|(channel, id, _)| (*channel, *id) == (thread, controls_message))
             .unwrap();
+        assert_eq!(edit["embeds"], parent["embeds"]);
+        assert_eq!(edit["embeds"][0]["footer"]["text"], "Ended");
+        assert_eq!(edit["components"], parent["components"]);
         assert_eq!(
             edit["components"],
-            serenity::json::to_value(render::event_buttons(event.id, EventStatus::Ended),).unwrap()
+            serenity::json::to_value(render::event_buttons(event.id, EventStatus::Ended)).unwrap()
         );
+    }
+
+    #[sqlx::test]
+    async fn refresh_updates_both_copies_after_an_rsvp_and_edit(pool: PgPool) {
+        let event = make(&pool, t0(), 4, Some(5), None).await;
+        let fake = Fake::default();
+        post_thread_event(&pool, &fake, event.id).await.unwrap();
+        rsvps::upsert(&pool, GUILD, event.id, UserId::new(42), RsvpStatus::Maybe)
+            .await
+            .unwrap();
+        events::edit(
+            &pool,
+            GUILD,
+            event.id,
+            &EventDetails {
+                title: "Board games".into(),
+                description: None,
+                location: None,
+                starts_at: t0(),
+                duration_minutes: None,
+            },
+        )
+        .await
+        .unwrap();
+        refresh_event_posts(&pool, &fake, event.id).await.unwrap();
+
+        let edits = fake.edits.lock().unwrap();
+        assert_eq!(edits.len(), 2);
+        for (_, _, edit) in edits.iter() {
+            assert_eq!(edit["embeds"][0]["title"], "Board games");
+            assert!(
+                edit["embeds"][0]["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|field| { field["name"] == "❓ Maybe (1)" && field["value"] == "<@42>" })
+            );
+        }
+        assert_eq!(edits[0].2["components"], edits[1].2["components"]);
     }
 
     #[sqlx::test]

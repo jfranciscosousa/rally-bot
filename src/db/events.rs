@@ -512,12 +512,37 @@ pub async fn list_missing_thread_controls(
     .await?)
 }
 
-pub async fn claim_thread_controls(
+pub async fn lock_event_posts(
     tx: &mut Transaction<'_, Postgres>,
     event_id: EventId,
-) -> Result<Option<ChannelId>> {
-    let thread_id = sqlx::query_scalar!(
-        r#"SELECT thread_id AS "thread_id!" FROM events
+) -> Result<Option<Event>> {
+    let row = sqlx::query_as!(
+        EventRow,
+        r#"SELECT id, guild_id, channel_id, message_id, thread_id,
+             thread_controls_message_id, creator_id,
+             title, description, location, starts_at, duration_minutes, tz,
+             reminder_minutes, status AS "status: EventStatus", reminded_at,
+             archived_at, created_at, updated_at
+           FROM events WHERE id = $1 FOR NO KEY UPDATE"#,
+        event_id,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    row.map(Event::try_from).transpose()
+}
+
+pub async fn claim_thread_event_post(
+    tx: &mut Transaction<'_, Postgres>,
+    event_id: EventId,
+) -> Result<Option<Event>> {
+    let row = sqlx::query_as!(
+        EventRow,
+        r#"SELECT id, guild_id, channel_id, message_id, thread_id,
+             thread_controls_message_id, creator_id,
+             title, description, location, starts_at, duration_minutes, tz,
+             reminder_minutes, status AS "status: EventStatus", reminded_at,
+             archived_at, created_at, updated_at
+           FROM events
            WHERE id = $1 AND thread_id IS NOT NULL AND message_id IS NOT NULL
              AND thread_controls_message_id IS NULL AND status = 'scheduled'
            FOR UPDATE SKIP LOCKED"#,
@@ -525,9 +550,7 @@ pub async fn claim_thread_controls(
     )
     .fetch_optional(&mut **tx)
     .await?;
-    thread_id
-        .map(|id| decode_snowflake(id).map(ChannelId::new))
-        .transpose()
+    row.map(Event::try_from).transpose()
 }
 
 pub async fn record_thread_controls_attempt(

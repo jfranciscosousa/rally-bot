@@ -66,7 +66,7 @@ A lean Rust Discord bot for one friend group. It creates events, tracks RSVPs, a
 2. Insert the event row.
 3. Post the embed and the buttons in the events channel.
 4. Post a second message: `Thread about event <title>`. Create a public thread from this message. Use the event title as the thread name and set auto-archive to 7 days.
-5. Post the RSVP and Manage buttons in the thread. Add the creator to the thread and RSVP the creator as Going.
+5. Post a copy of the event card and its buttons in the thread. Add the creator to the thread and RSVP the creator as Going.
 6. If the event post fails, delete the event row and report the error. If thread setup fails, keep the event and retry setup from the scheduler. Reuse the starter message if it already exists.
 
 ### Embed
@@ -79,7 +79,7 @@ A lean Rust Discord bot for one friend group. It creates events, tracks RSVPs, a
 ### RSVP
 
 - Button custom ID: `rsvp:{event_id}:{going|maybe|no}`.
-- Save the RSVP. In the events channel, update the embed in the interaction response. In the thread, confirm the RSVP privately and update the embed in the events channel.
+- Save the RSVP and update both copies of the event card.
 - Going or Maybe: add the user to the thread. Not going: do not remove the user from the thread.
 
 ### Manage
