@@ -6,7 +6,7 @@ A lean Rust Discord bot for one friend group. It creates events, tracks RSVPs, a
 
 - Low resource use and high reliability. Target: less than 20 MB RAM at idle, about a 15 MB image.
 - State must survive restarts. Buttons and scheduled jobs must work after a redeploy.
-- One guild. Commands register per guild, so updates are instant.
+- One bot instance serves multiple servers. Commands register globally for server installs. Each server has its own settings and events.
 
 ## Non-goals (v1)
 
@@ -175,7 +175,6 @@ migrations/
 |---|---|
 | `DISCORD_TOKEN` | Bot token (Coolify secret) |
 | `DATABASE_URL` | Postgres connection string |
-| `GUILD_ID` | Guild for command registration |
 | `HEALTH_PORT` | Default `8080` |
 | `RUST_LOG` | Default `info` |
 

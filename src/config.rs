@@ -1,6 +1,5 @@
-use std::{env, num::NonZeroU64};
+use std::env;
 
-use serenity::all::GuildId;
 use thiserror::Error;
 
 const DEFAULT_HEALTH_PORT: u16 = 8080;
@@ -9,7 +8,6 @@ const DEFAULT_RUST_LOG: &str = "info";
 pub struct Config {
     pub discord_token: String,
     pub database_url: String,
-    pub guild_id: GuildId,
     pub health_port: u16,
     pub rust_log: String,
 }
@@ -32,15 +30,6 @@ impl Config {
         Ok(Self {
             discord_token: required("DISCORD_TOKEN")?,
             database_url: required("DATABASE_URL")?,
-            guild_id: GuildId::new(
-                required("GUILD_ID")?
-                    .parse::<NonZeroU64>()
-                    .map_err(|_| ConfigError::Invalid {
-                        name: "GUILD_ID",
-                        expected: "a nonzero Discord guild ID",
-                    })?
-                    .get(),
-            ),
             health_port: health_port_from_env()?,
             rust_log: optional("RUST_LOG")?.unwrap_or_else(|| DEFAULT_RUST_LOG.to_owned()),
         })

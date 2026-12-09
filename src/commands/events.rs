@@ -8,7 +8,13 @@ use crate::{
 };
 
 /// List upcoming events with their start times, Going counts, and message links.
-#[poise::command(slash_command, guild_only, ephemeral)]
+#[poise::command(
+    slash_command,
+    guild_only,
+    ephemeral,
+    install_context = "Guild",
+    interaction_context = "Guild"
+)]
 pub async fn events(ctx: CommandContext<'_>) -> Result<(), Error> {
     let guild_id = ctx.guild_id().context("/events requires a guild")?;
     ctx.defer_ephemeral().await?;

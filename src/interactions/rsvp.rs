@@ -45,7 +45,7 @@ async fn update_rsvp(
     status: RsvpStatus,
 ) -> Result<Option<ChannelId>, Error> {
     let guild_id = interaction.guild_id.context("RSVP requires a guild")?;
-    let saved = rsvps::upsert(&data.pool, event_id, interaction.user.id, status).await?;
+    let saved = rsvps::upsert(&data.pool, guild_id, event_id, interaction.user.id, status).await?;
     let event = if saved.is_some() {
         events::get(&data.pool, guild_id, event_id).await?
     } else {

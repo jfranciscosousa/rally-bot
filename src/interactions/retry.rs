@@ -7,7 +7,7 @@ use std::{
 use anyhow::anyhow;
 use serenity::all::{
     ComponentInteraction, Context, CreateInteractionResponse, CreateInteractionResponseMessage,
-    InteractionId, UserId,
+    GuildId, InteractionId, UserId,
 };
 
 use crate::{
@@ -26,11 +26,11 @@ pub struct RetryDraft {
 
 #[derive(Default)]
 pub struct RetryCache {
-    drafts: Mutex<HashMap<UserId, RetryDraft>>,
+    drafts: Mutex<HashMap<(GuildId, UserId), RetryDraft>>,
 }
 
 impl RetryCache {
-    /// Store the user's latest draft for 15 minutes. Use the invalid modal
+    /// Store the user's latest draft per server for 15 minutes. Use the invalid modal
     /// submission's ID as the token in the button ID.
     pub fn remember(
         &self,
@@ -46,7 +46,7 @@ impl RetryCache {
         let now = Instant::now();
         drafts.retain(|_, draft| draft.expires_at > now);
         drafts.insert(
-            user,
+            (options.guild_id, user),
             RetryDraft {
                 source_id,
                 options,
@@ -57,10 +57,11 @@ impl RetryCache {
         Ok(())
     }
 
-    /// Take the draft only if it belongs to the user, matches this button's
-    /// token, and has not expired.
+    /// Take the draft only if it belongs to this server and user, matches
+    /// the button's token, and has not expired.
     pub fn take(
         &self,
+        guild_id: GuildId,
         user: UserId,
         source_id: InteractionId,
     ) -> Result<Option<RetryDraft>, Error> {
@@ -68,11 +69,12 @@ impl RetryCache {
             .drafts
             .lock()
             .map_err(|_| anyhow!("Retry cache lock is poisoned"))?;
+        let key = (guild_id, user);
         if drafts
-            .get(&user)
+            .get(&key)
             .is_some_and(|draft| draft.source_id == source_id && draft.expires_at > Instant::now())
         {
-            Ok(drafts.remove(&user))
+            Ok(drafts.remove(&key))
         } else {
             Ok(None)
         }
@@ -87,8 +89,11 @@ pub async fn handle(
     interaction: &ComponentInteraction,
     source_id: InteractionId,
 ) -> Result<(), Error> {
+    let Some(guild_id) = interaction.guild_id else {
+        return Ok(());
+    };
     let user = interaction.user.id;
-    let Some(draft) = data.retry_cache.take(user, source_id)? else {
+    let Some(draft) = data.retry_cache.take(guild_id, user, source_id)? else {
         interaction
             .create_response(
                 ctx,
@@ -118,10 +123,11 @@ pub async fn handle(
 #[cfg(test)]
 mod tests {
     use chrono_tz::Europe::Lisbon;
-    use serenity::all::{ChannelId, GuildId};
+    use serenity::all::ChannelId;
 
     use super::*;
 
+    const GUILD: GuildId = GuildId::new(4);
     const OWNER: UserId = UserId::new(1);
     const SOURCE: InteractionId = InteractionId::new(2);
     const OTHER_SOURCE: InteractionId = InteractionId::new(3);
@@ -132,7 +138,7 @@ mod tests {
                 user,
                 source,
                 CreateOptions {
-                    guild_id: GuildId::new(4),
+                    guild_id: GUILD,
                     channel_id: ChannelId::new(5),
                     timezone: Lisbon,
                     reminder_minutes: Some(60),
@@ -153,11 +159,11 @@ mod tests {
         let cache = RetryCache::default();
         remember(&cache, OWNER, SOURCE, "Game night");
 
-        let draft = cache.take(OWNER, SOURCE).unwrap().unwrap();
+        let draft = cache.take(GUILD, OWNER, SOURCE).unwrap().unwrap();
         assert_eq!(draft.source_id, SOURCE);
         assert_eq!(draft.input.title, "Game night");
         assert_eq!(draft.options.timezone, Lisbon);
-        assert!(cache.take(OWNER, SOURCE).unwrap().is_none());
+        assert!(cache.take(GUILD, OWNER, SOURCE).unwrap().is_none());
     }
 
     #[test]
@@ -165,8 +171,22 @@ mod tests {
         let cache = RetryCache::default();
         remember(&cache, OWNER, SOURCE, "Game night");
 
-        assert!(cache.take(UserId::new(6), SOURCE).unwrap().is_none());
-        assert!(cache.take(OWNER, SOURCE).unwrap().is_some());
+        assert!(cache.take(GUILD, UserId::new(6), SOURCE).unwrap().is_none());
+        assert!(cache.take(GUILD, OWNER, SOURCE).unwrap().is_some());
+    }
+
+    #[test]
+    fn rejects_wrong_server_without_consuming_the_draft() {
+        let cache = RetryCache::default();
+        remember(&cache, OWNER, SOURCE, "Game night");
+
+        assert!(
+            cache
+                .take(GuildId::new(9), OWNER, SOURCE)
+                .unwrap()
+                .is_none()
+        );
+        assert!(cache.take(GUILD, OWNER, SOURCE).unwrap().is_some());
     }
 
     #[test]
@@ -174,8 +194,8 @@ mod tests {
         let cache = RetryCache::default();
         remember(&cache, OWNER, SOURCE, "Game night");
 
-        assert!(cache.take(OWNER, OTHER_SOURCE).unwrap().is_none());
-        assert!(cache.take(OWNER, SOURCE).unwrap().is_some());
+        assert!(cache.take(GUILD, OWNER, OTHER_SOURCE).unwrap().is_none());
+        assert!(cache.take(GUILD, OWNER, SOURCE).unwrap().is_some());
     }
 
     #[test]
@@ -186,13 +206,13 @@ mod tests {
             .drafts
             .lock()
             .unwrap()
-            .get_mut(&OWNER)
+            .get_mut(&(GUILD, OWNER))
             .unwrap()
             .expires_at = Instant::now();
 
-        assert!(cache.take(OWNER, SOURCE).unwrap().is_none());
+        assert!(cache.take(GUILD, OWNER, SOURCE).unwrap().is_none());
         remember(&cache, UserId::new(6), OTHER_SOURCE, "Movie night");
-        assert!(!cache.drafts.lock().unwrap().contains_key(&OWNER));
+        assert!(!cache.drafts.lock().unwrap().contains_key(&(GUILD, OWNER)));
     }
 
     #[test]
@@ -201,8 +221,8 @@ mod tests {
         remember(&cache, OWNER, SOURCE, "Game night");
         remember(&cache, OWNER, OTHER_SOURCE, "Movie night");
 
-        assert!(cache.take(OWNER, SOURCE).unwrap().is_none());
-        let draft = cache.take(OWNER, OTHER_SOURCE).unwrap().unwrap();
+        assert!(cache.take(GUILD, OWNER, SOURCE).unwrap().is_none());
+        let draft = cache.take(GUILD, OWNER, OTHER_SOURCE).unwrap().unwrap();
         assert_eq!(draft.input.title, "Movie night");
     }
 
@@ -211,7 +231,7 @@ mod tests {
         let cache = RetryCache::default();
         let draft = {
             remember(&cache, OWNER, SOURCE, "Game night");
-            cache.take(OWNER, SOURCE).unwrap().unwrap()
+            cache.take(GUILD, OWNER, SOURCE).unwrap().unwrap()
         };
         let result = std::panic::catch_unwind(|| {
             let _guard = cache.drafts.lock().unwrap();
@@ -224,6 +244,6 @@ mod tests {
                 .remember(OWNER, SOURCE, draft.options, draft.input)
                 .is_err()
         );
-        assert!(cache.take(OWNER, SOURCE).is_err());
+        assert!(cache.take(GUILD, OWNER, SOURCE).is_err());
     }
 }

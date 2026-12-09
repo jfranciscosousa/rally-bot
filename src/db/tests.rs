@@ -173,12 +173,12 @@ async fn insert_get_round_trip(pool: PgPool) {
 async fn rsvp_upsert_and_cancelled(pool: PgPool) {
     let event = make(&pool, t0(), None, None).await;
     let user = UserId::new(10);
-    let first = rsvps::upsert(&pool, event.id, user, RsvpStatus::Going)
+    let first = rsvps::upsert(&pool, GUILD, event.id, user, RsvpStatus::Going)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(first.status, RsvpStatus::Going);
-    let second = rsvps::upsert(&pool, event.id, user, RsvpStatus::Maybe)
+    let second = rsvps::upsert(&pool, GUILD, event.id, user, RsvpStatus::Maybe)
         .await
         .unwrap()
         .unwrap();
@@ -193,17 +193,30 @@ async fn rsvp_upsert_and_cancelled(pool: PgPool) {
         .unwrap()
         .unwrap();
     assert!(
-        rsvps::upsert(&pool, event.id, user, RsvpStatus::No)
+        rsvps::upsert(&pool, GUILD, event.id, user, RsvpStatus::No)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        rsvps::upsert(&pool, 9999, user, RsvpStatus::No)
+        rsvps::upsert(&pool, GUILD, 9999, user, RsvpStatus::No)
             .await
             .unwrap()
             .is_none()
     );
+}
+
+#[sqlx::test]
+async fn rsvp_cannot_write_to_another_server(pool: PgPool) {
+    let event = make(&pool, t0(), None, None).await;
+    let user = UserId::new(10);
+
+    let saved = rsvps::upsert(&pool, GuildId::new(99), event.id, user, RsvpStatus::Going)
+        .await
+        .unwrap();
+
+    assert!(saved.is_none());
+    assert!(rsvps::list(&pool, event.id).await.unwrap().is_empty());
 }
 
 #[sqlx::test]
@@ -394,7 +407,7 @@ async fn list_upcoming_counts_going(pool: PgPool) {
         (2, RsvpStatus::Going),
         (3, RsvpStatus::Maybe),
     ] {
-        rsvps::upsert(&pool, soon.id, UserId::new(user), status)
+        rsvps::upsert(&pool, GUILD, soon.id, UserId::new(user), status)
             .await
             .unwrap();
     }

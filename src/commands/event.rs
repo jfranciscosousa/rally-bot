@@ -59,7 +59,13 @@ pub struct CreateOptions {
 /// Open the event form with the selected timezone and reminder, or the guild defaults.
 ///
 /// If no events channel is set, reply: "An admin must run `/settings` first."
-#[poise::command(slash_command, guild_only, ephemeral)]
+#[poise::command(
+    slash_command,
+    guild_only,
+    ephemeral,
+    install_context = "Guild",
+    interaction_context = "Guild"
+)]
 pub async fn event(
     ctx: CommandContext<'_>,
     #[description = "IANA timezone for this event"]
@@ -224,10 +230,16 @@ async fn create_event(
 }
 
 async fn publish_event(ctx: &Context, data: &Data, event: &Event) -> Result<String, Error> {
-    let creator_rsvp = rsvps::upsert(&data.pool, event.id, event.creator_id, RsvpStatus::Going)
-        .await
-        .context("Could not save the creator's RSVP")?
-        .context("Event is no longer scheduled")?;
+    let creator_rsvp = rsvps::upsert(
+        &data.pool,
+        event.guild_id,
+        event.id,
+        event.creator_id,
+        RsvpStatus::Going,
+    )
+    .await
+    .context("Could not save the creator's RSVP")?
+    .context("Event is no longer scheduled")?;
 
     let post = CreateMessage::new()
         .embed(render::event_embed(event, &[creator_rsvp]))

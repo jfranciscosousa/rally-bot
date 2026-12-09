@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO rsvps (event_id, user_id, status)\n           SELECT id, $2, $3 FROM events WHERE id = $1 AND status = 'scheduled' FOR SHARE\n           ON CONFLICT (event_id, user_id)\n           DO UPDATE SET status = EXCLUDED.status, updated_at = now()\n           RETURNING event_id, user_id, status AS \"status: RsvpStatus\", updated_at",
+  "query": "INSERT INTO rsvps (event_id, user_id, status)\n           SELECT id, $3, $4 FROM events\n           WHERE id = $1 AND guild_id = $2 AND status = 'scheduled' FOR SHARE\n           ON CONFLICT (event_id, user_id)\n           DO UPDATE SET status = EXCLUDED.status, updated_at = now()\n           RETURNING event_id, user_id, status AS \"status: RsvpStatus\", updated_at",
   "describe": {
     "columns": [
       {
@@ -63,6 +63,7 @@
       "Left": [
         "Int8",
         "Int8",
+        "Int8",
         {
           "Custom": {
             "name": "rsvp_status",
@@ -84,5 +85,5 @@
       false
     ]
   },
-  "hash": "d782ab49ca3f5a25ac638e53a662bb9ccf105efdabab8ee117651deedd675e67"
+  "hash": "2a731d72db49cdf1fe625083193bb1099f95e4cf14f0f77662df0ffd6b88d97c"
 }

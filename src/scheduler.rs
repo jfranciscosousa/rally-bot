@@ -499,13 +499,13 @@ mod tests {
     #[sqlx::test]
     async fn reminder_posts_once_with_exact_mentions(pool: PgPool) {
         let e = make(&pool, t0(), 4, Some(5), Some(30)).await;
-        rsvps::upsert(&pool, e.id, UserId::new(10), RsvpStatus::Going)
+        rsvps::upsert(&pool, e.guild_id, e.id, UserId::new(10), RsvpStatus::Going)
             .await
             .unwrap();
-        rsvps::upsert(&pool, e.id, UserId::new(11), RsvpStatus::Maybe)
+        rsvps::upsert(&pool, e.guild_id, e.id, UserId::new(11), RsvpStatus::Maybe)
             .await
             .unwrap();
-        rsvps::upsert(&pool, e.id, UserId::new(12), RsvpStatus::No)
+        rsvps::upsert(&pool, e.guild_id, e.id, UserId::new(12), RsvpStatus::No)
             .await
             .unwrap();
         let fake = Fake::default();
@@ -540,7 +540,7 @@ mod tests {
     async fn large_reminder_is_split(pool: PgPool) {
         let e = make(&pool, t0(), 4, Some(5), Some(30)).await;
         for u in 100..350u64 {
-            rsvps::upsert(&pool, e.id, UserId::new(u), RsvpStatus::Going)
+            rsvps::upsert(&pool, e.guild_id, e.id, UserId::new(u), RsvpStatus::Going)
                 .await
                 .unwrap();
         }
@@ -622,13 +622,13 @@ mod tests {
     #[sqlx::test]
     async fn thread_retry_creates_and_adds_members(pool: PgPool) {
         let e = make(&pool, t0(), 4, None, None).await;
-        rsvps::upsert(&pool, e.id, UserId::new(10), RsvpStatus::Going)
+        rsvps::upsert(&pool, e.guild_id, e.id, UserId::new(10), RsvpStatus::Going)
             .await
             .unwrap();
-        rsvps::upsert(&pool, e.id, UserId::new(11), RsvpStatus::Maybe)
+        rsvps::upsert(&pool, e.guild_id, e.id, UserId::new(11), RsvpStatus::Maybe)
             .await
             .unwrap();
-        rsvps::upsert(&pool, e.id, UserId::new(12), RsvpStatus::No)
+        rsvps::upsert(&pool, e.guild_id, e.id, UserId::new(12), RsvpStatus::No)
             .await
             .unwrap();
         let fake = Fake::default();

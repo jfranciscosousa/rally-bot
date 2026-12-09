@@ -14,6 +14,8 @@ use super::ReminderChoice;
 #[poise::command(
     slash_command,
     guild_only,
+    install_context = "Guild",
+    interaction_context = "Guild",
     ephemeral,
     default_member_permissions = "ADMINISTRATOR"
 )]

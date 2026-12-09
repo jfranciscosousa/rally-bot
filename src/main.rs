@@ -34,7 +34,6 @@ pub type CommandContext<'a> = poise::ApplicationContext<'a, Data, Error>;
 
 pub struct Data {
     pub pool: PgPool,
-    pub config: Config,
     pub retry_cache: RetryCache,
     pub gateway_connected: Arc<AtomicBool>,
 }
@@ -81,10 +80,8 @@ async fn run() -> Result<(), Error> {
         .context("Bind the health port")?;
     let gateway_connected = Arc::new(AtomicBool::new(false));
     let http = serenity::http::Http::new(&config.discord_token);
-    let guild_id = config.guild_id;
     let data = Data {
         pool: pool.clone(),
-        config,
         retry_cache: RetryCache::default(),
         gateway_connected: Arc::clone(&gateway_connected),
     };
@@ -108,9 +105,9 @@ async fn run() -> Result<(), Error> {
         .await
         .context("Get the Discord application")?;
     http.set_application_id(application.id);
-    poise::builtins::register_in_guild(&http, &framework.options().commands, guild_id)
+    poise::builtins::register_globally(&http, &framework.options().commands)
         .await
-        .context("Register guild commands")?;
+        .context("Register global commands")?;
 
     let mut client = ClientBuilder::new_with_http(http, GatewayIntents::GUILDS)
         .framework(framework)
@@ -139,7 +136,7 @@ async fn handle_event(
     if let FullEvent::InteractionCreate {
         interaction: Interaction::Component(interaction),
     } = event
-        && interaction.guild_id == Some(framework.user_data.config.guild_id)
+        && interaction.guild_id.is_some()
     {
         interactions::route(framework.serenity_context, framework.user_data, interaction).await?;
     }

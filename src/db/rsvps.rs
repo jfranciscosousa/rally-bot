@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serenity::all::UserId;
+use serenity::all::{GuildId, UserId};
 use sqlx::PgPool;
 
 use super::{DbError, EventId, Result, decode_snowflake, encode_snowflake};
@@ -43,22 +43,26 @@ impl TryFrom<RsvpRow> for Rsvp {
 }
 
 /// Save the user's response and refresh updated_at. Return None if the event
-/// no longer exists or is no longer scheduled.
+/// is not scheduled in this guild.
 pub async fn upsert(
     pool: &PgPool,
+    guild_id: GuildId,
     event_id: EventId,
     user_id: UserId,
     status: RsvpStatus,
 ) -> Result<Option<Rsvp>> {
+    let guild_id = encode_snowflake(guild_id.get())?;
     let user_id = encode_snowflake(user_id.get())?;
     let row = sqlx::query_as!(
         RsvpRow,
         r#"INSERT INTO rsvps (event_id, user_id, status)
-           SELECT id, $2, $3 FROM events WHERE id = $1 AND status = 'scheduled' FOR SHARE
+           SELECT id, $3, $4 FROM events
+           WHERE id = $1 AND guild_id = $2 AND status = 'scheduled' FOR SHARE
            ON CONFLICT (event_id, user_id)
            DO UPDATE SET status = EXCLUDED.status, updated_at = now()
            RETURNING event_id, user_id, status AS "status: RsvpStatus", updated_at"#,
         event_id,
+        guild_id,
         user_id,
         status as RsvpStatus,
     )
