@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serenity::all::UserId;
 use sqlx::PgPool;
 
-use super::{EventId, Result};
+use super::{DbError, EventId, Result, decode_snowflake, encode_snowflake};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "rsvp_status", rename_all = "snake_case")]
@@ -20,6 +20,26 @@ pub struct Rsvp {
     pub updated_at: DateTime<Utc>,
 }
 
+struct RsvpRow {
+    event_id: i64,
+    user_id: i64,
+    status: RsvpStatus,
+    updated_at: DateTime<Utc>,
+}
+
+impl TryFrom<RsvpRow> for Rsvp {
+    type Error = DbError;
+
+    fn try_from(row: RsvpRow) -> Result<Self> {
+        Ok(Rsvp {
+            event_id: row.event_id,
+            user_id: UserId::new(decode_snowflake(row.user_id)?),
+            status: row.status,
+            updated_at: row.updated_at,
+        })
+    }
+}
+
 /// Save the user's response and refresh updated_at. Return None if the event
 /// no longer exists or is no longer scheduled.
 pub async fn upsert(
@@ -28,10 +48,32 @@ pub async fn upsert(
     user_id: UserId,
     status: RsvpStatus,
 ) -> Result<Option<Rsvp>> {
-    todo!()
+    let user_id = encode_snowflake(user_id.get())?;
+    let row = sqlx::query_as!(
+        RsvpRow,
+        r#"INSERT INTO rsvps (event_id, user_id, status)
+           SELECT id, $2, $3 FROM events WHERE id = $1 AND status = 'scheduled'
+           ON CONFLICT (event_id, user_id)
+           DO UPDATE SET status = EXCLUDED.status, updated_at = now()
+           RETURNING event_id, user_id, status AS "status: RsvpStatus", updated_at"#,
+        event_id,
+        user_id,
+        status as RsvpStatus,
+    )
+    .fetch_optional(pool)
+    .await?;
+    row.map(Rsvp::try_from).transpose()
 }
 
 /// Return all RSVPs for one event in a stable order.
 pub async fn list(pool: &PgPool, event_id: EventId) -> Result<Vec<Rsvp>> {
-    todo!()
+    let rows = sqlx::query_as!(
+        RsvpRow,
+        r#"SELECT event_id, user_id, status AS "status: RsvpStatus", updated_at
+           FROM rsvps WHERE event_id = $1 ORDER BY updated_at, user_id"#,
+        event_id,
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(Rsvp::try_from).collect()
 }
