@@ -34,7 +34,7 @@ pub fn event_embed(event: &Event, rsvps: &[Rsvp]) -> CreateEmbed {
         format!("<t:{timestamp}:F> (<t:{timestamp}:R>)"),
         false,
     )];
-    if let Some(minutes) = event.duration_minutes {
+    if let Some(minutes) = event.duration_minutes.filter(|minutes| *minutes > 0) {
         fields.push(("Duration".to_owned(), duration(minutes), false));
     }
     if let Some(location) = &event.location {
@@ -54,8 +54,9 @@ pub fn event_embed(event: &Event, rsvps: &[Rsvp]) -> CreateEmbed {
         .iter()
         .map(|(name, value, _)| name.chars().count() + value.chars().count())
         .sum();
-    let description_limit =
-        (EMBED_MAX_LENGTH - title.chars().count() - footer.len() - field_chars).min(4096);
+    let description_limit = EMBED_MAX_LENGTH
+        .saturating_sub(title.chars().count() + footer.len() + field_chars)
+        .min(4096);
     let mut embed = CreateEmbed::new()
         .title(title)
         .fields(fields)
