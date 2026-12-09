@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Timelike, Utc};
 use poise::Modal;
 use serenity::{
     all::{
@@ -23,6 +23,7 @@ use crate::{
     },
     interactions::ComponentId,
     render,
+    timeparse::TimeParseError,
 };
 
 const NOT_ALLOWED: &str = "Only the creator or an admin can manage this event.";
@@ -46,33 +47,24 @@ async fn reply(ctx: &Context, interaction: &ComponentInteraction, text: &str) ->
 }
 
 async fn authorize(
-    ctx: &Context,
     data: &Data,
     interaction: &ComponentInteraction,
     event_id: EventId,
-) -> Result<Option<Event>, Error> {
-    let Some(guild_id) = interaction.guild_id else {
-        reply(ctx, interaction, "Use this in a server.").await?;
-        return Ok(None);
-    };
+) -> Result<Event, &'static str> {
+    let guild_id = interaction.guild_id.ok_or("Use this in a server.")?;
     let event = match events::get(&data.pool, guild_id, event_id).await {
         Ok(Some(event)) => event,
-        Ok(None) => {
-            reply(ctx, interaction, "This event no longer exists.").await?;
-            return Ok(None);
-        }
+        Ok(None) => return Err("This event no longer exists."),
         Err(error) => {
             tracing::error!(event_id, %error, "Could not load the event");
-            reply(ctx, interaction, "Could not load the event.").await?;
-            return Ok(None);
+            return Err("Could not load the event.");
         }
     };
     let permissions = interaction.member.as_ref().and_then(|m| m.permissions);
     if !can_manage(event.creator_id, interaction.user.id, permissions) {
-        reply(ctx, interaction, NOT_ALLOWED).await?;
-        return Ok(None);
+        return Err(NOT_ALLOWED);
     }
-    Ok(Some(event))
+    Ok(event)
 }
 
 pub async fn handle_manage(
@@ -81,8 +73,9 @@ pub async fn handle_manage(
     interaction: &ComponentInteraction,
     event_id: EventId,
 ) -> Result<(), Error> {
-    let Some(event) = authorize(ctx, data, interaction, event_id).await? else {
-        return Ok(());
+    let event = match authorize(data, interaction, event_id).await {
+        Ok(event) => event,
+        Err(text) => return reply(ctx, interaction, text).await,
     };
     if event.status == EventStatus::Cancelled {
         return reply(ctx, interaction, "This event is cancelled.").await;
@@ -132,14 +125,31 @@ fn prefill(event: &Event) -> EventModal {
     }
 }
 
+fn parse_edit_details(
+    input: &EventModal,
+    event: &Event,
+    now: DateTime<Utc>,
+) -> Result<EventDetails, TimeParseError> {
+    let mut details = parse_event_details(input, event.tz, now)?;
+    let prefilled_minute = event
+        .starts_at
+        .with_second(0)
+        .and_then(|time| time.with_nanosecond(0));
+    if Some(details.starts_at) == prefilled_minute {
+        details.starts_at = event.starts_at;
+    }
+    Ok(details)
+}
+
 pub async fn handle_edit(
     ctx: &Context,
     data: &Data,
     interaction: &ComponentInteraction,
     event_id: EventId,
 ) -> Result<(), Error> {
-    let Some(event) = authorize(ctx, data, interaction, event_id).await? else {
-        return Ok(());
+    let event = match authorize(data, interaction, event_id).await {
+        Ok(event) => event,
+        Err(text) => return reply(ctx, interaction, text).await,
     };
     if event.status != EventStatus::Scheduled {
         return reply(ctx, interaction, "Only scheduled events can be edited.").await;
@@ -158,6 +168,10 @@ pub async fn handle_edit(
     let Some(modal) = submissions.next().await else {
         return Ok(());
     };
+    let permissions = modal.member.as_ref().and_then(|m| m.permissions);
+    if !can_manage(event.creator_id, modal.user.id, permissions) {
+        return reply_to_modal(ctx, &modal, NOT_ALLOWED).await;
+    }
 
     let input = match EventModal::parse(modal.data.clone()) {
         Ok(input) => input,
@@ -166,7 +180,7 @@ pub async fn handle_edit(
             return reply_to_modal(ctx, &modal, "Could not read the edit form. Try again.").await;
         }
     };
-    let details = match parse_event_details(&input, event.tz, Utc::now()) {
+    let details = match parse_edit_details(&input, &event, Utc::now()) {
         Ok(details) => details,
         Err(error) => {
             tracing::debug!(event_id, %error, "Invalid event details");
@@ -260,17 +274,21 @@ async fn apply_edit(
 }
 
 async fn refresh_message(ctx: &Context, data: &Data, event: &Event) -> Result<(), Error> {
+    let rsvps = rsvps::list(&data.pool, event.id).await?;
+    // Use the latest status in case the event was cancelled after the edit.
+    let Some(event) = events::get(&data.pool, event.guild_id, event.id).await? else {
+        return Ok(());
+    };
     let Some(message_id) = event.message_id else {
         return Ok(());
     };
-    let rsvps = rsvps::list(&data.pool, event.id).await?;
     event
         .channel_id
         .edit_message(
             ctx,
             message_id,
             EditMessage::new()
-                .embed(render::event_embed(event, &rsvps))
+                .embed(render::event_embed(&event, &rsvps))
                 .components(render::event_buttons(event.id, event.status)),
         )
         .await?;
@@ -283,30 +301,34 @@ pub async fn handle_cancel(
     interaction: &ComponentInteraction,
     event_id: EventId,
 ) -> Result<(), Error> {
-    let Some(event) = authorize(ctx, data, interaction, event_id).await? else {
-        return Ok(());
+    interaction
+        .create_response(ctx, CreateInteractionResponse::Acknowledge)
+        .await?;
+    let event = match authorize(data, interaction, event_id).await {
+        Ok(event) => event,
+        Err(text) => return cancel_followup(ctx, interaction, text).await,
     };
     let event = match events::cancel(&data.pool, event.guild_id, event_id).await {
         Ok(Some(event)) => event,
-        Ok(None) => return reply(ctx, interaction, "This event is already cancelled.").await,
+        Ok(None) => {
+            return cancel_followup(ctx, interaction, "This event is already cancelled.").await;
+        }
         Err(error) => {
             tracing::error!(event_id, %error, "Could not cancel the event");
-            return reply(ctx, interaction, "Could not cancel the event.").await;
+            return cancel_followup(ctx, interaction, "Could not cancel the event.").await;
         }
     };
     if let Err(error) = interaction
-        .create_response(
+        .edit_response(
             ctx,
-            CreateInteractionResponse::UpdateMessage(
-                CreateInteractionResponseMessage::new()
-                    .content("Event cancelled.")
-                    .components(vec![]),
-            ),
+            EditInteractionResponse::new()
+                .content("Event cancelled.")
+                .components(vec![]),
         )
         .await
     {
         tracing::warn!(event_id, %error, "Could not update the Manage menu");
-        if let Err(error) = reply(
+        if let Err(error) = cancel_followup(
             ctx,
             interaction,
             "Event cancelled, but I could not update the Manage menu.",
@@ -336,21 +358,35 @@ pub async fn handle_cancel(
         }
     }
     if discord_failed {
-        interaction
-            .create_followup(
-                ctx,
-                CreateInteractionResponseFollowup::new()
-                    .content("Event cancelled, but I could not update the event message or thread.")
-                    .ephemeral(true),
-            )
-            .await?;
+        cancel_followup(
+            ctx,
+            interaction,
+            "Event cancelled, but I could not update the event message or thread.",
+        )
+        .await?;
     }
+    Ok(())
+}
+
+async fn cancel_followup(
+    ctx: &Context,
+    interaction: &ComponentInteraction,
+    text: &str,
+) -> Result<(), Error> {
+    interaction
+        .create_followup(
+            ctx,
+            CreateInteractionResponseFollowup::new()
+                .content(text)
+                .ephemeral(true),
+        )
+        .await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, TimeZone};
+    use chrono::TimeZone;
     use chrono_tz::{Europe::Lisbon, Tz};
     use serenity::all::{ChannelId, GuildId};
 
@@ -409,12 +445,31 @@ mod tests {
         assert_eq!(form.when, "2026-07-01 20:30");
         assert_eq!(form.duration.as_deref(), Some("1h 30m"));
 
-        let details = parse_event_details(&form, event.tz, now()).unwrap();
+        let details = parse_edit_details(&form, &event, now()).unwrap();
         assert_eq!(details.starts_at, event.starts_at);
         assert_eq!(details.duration_minutes, event.duration_minutes);
         assert_eq!(details.title, event.title);
         assert_eq!(details.location, event.location);
         assert_eq!(details.description, event.description);
+    }
+
+    #[test]
+    fn title_only_edit_preserves_start_time_with_seconds() {
+        let mut event = sample(Lisbon, Some(90));
+        event.starts_at = event.starts_at.with_second(42).unwrap();
+        let mut form = prefill(&event);
+        form.title = "Board games".to_owned();
+
+        let details = parse_edit_details(&form, &event, now()).unwrap();
+        assert_eq!(details.title, "Board games");
+        assert_eq!(details.starts_at, event.starts_at);
+
+        form.when = "2026-07-01 20:31".to_owned();
+        let details = parse_edit_details(&form, &event, now()).unwrap();
+        assert_eq!(
+            details.starts_at,
+            Utc.with_ymd_and_hms(2026, 7, 1, 19, 31, 0).unwrap()
+        );
     }
 
     #[test]
