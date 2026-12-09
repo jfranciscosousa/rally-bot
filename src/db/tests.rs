@@ -133,6 +133,8 @@ async fn insert_get_round_trip(pool: PgPool) {
     assert_eq!(inserted.status, EventStatus::Scheduled);
     assert_eq!(inserted.message_id, None);
     assert_eq!(inserted.thread_id, None);
+    assert_eq!(inserted.created_at, inserted.updated_at);
+    assert!(inserted.created_at <= Utc::now());
 
     let got = events::get(&pool, GUILD, inserted.id)
         .await
@@ -142,6 +144,8 @@ async fn insert_get_round_trip(pool: PgPool) {
     assert_eq!(got.channel_id, ChannelId::new(2));
     assert_eq!(got.creator_id, UserId::new(3));
     assert_eq!(got.title, "Game night");
+    assert_eq!(got.created_at, got.updated_at);
+    assert!(got.created_at <= Utc::now());
     assert_eq!(got.description.as_deref(), Some("Bring snacks"));
     assert_eq!(got.location.as_deref(), Some("Lisbon"));
     assert_eq!(got.starts_at, t0());
@@ -404,4 +408,34 @@ async fn list_upcoming_counts_going(pool: PgPool) {
 
     let limited = events::list_upcoming(&pool, GUILD, now, 1).await.unwrap();
     assert_eq!(limited.len(), 1);
+}
+
+#[sqlx::test]
+async fn failed_conversion_rolls_back_claims(pool: PgPool) {
+    let event = make(&pool, t0(), Some(10), Some(30)).await;
+    sqlx::query("UPDATE events SET thread_id = 9 WHERE id = $1")
+        .bind(event.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE events SET tz = 'Not/AZone' WHERE id = $1")
+        .bind(event.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let late = t0() + Duration::days(3);
+
+    assert!(events::claim_due_reminders(&pool, late, 10).await.is_err());
+    assert!(events::claim_due_endings(&pool, late, 10).await.is_err());
+    assert!(events::claim_due_archives(&pool, late, 10).await.is_err());
+
+    let (reminded, archived, status): (Option<DateTime<Utc>>, Option<DateTime<Utc>>, String) =
+        sqlx::query_as("SELECT reminded_at, archived_at, status::text FROM events WHERE id = $1")
+            .bind(event.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(reminded, None);
+    assert_eq!(archived, None);
+    assert_eq!(status, "scheduled");
 }

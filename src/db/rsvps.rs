@@ -52,7 +52,7 @@ pub async fn upsert(
     let row = sqlx::query_as!(
         RsvpRow,
         r#"INSERT INTO rsvps (event_id, user_id, status)
-           SELECT id, $2, $3 FROM events WHERE id = $1 AND status = 'scheduled'
+           SELECT id, $2, $3 FROM events WHERE id = $1 AND status = 'scheduled' FOR SHARE
            ON CONFLICT (event_id, user_id)
            DO UPDATE SET status = EXCLUDED.status, updated_at = now()
            RETURNING event_id, user_id, status AS "status: RsvpStatus", updated_at"#,

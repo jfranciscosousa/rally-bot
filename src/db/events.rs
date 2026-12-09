@@ -128,6 +128,24 @@ fn convert_all(rows: Vec<EventRow>) -> Result<Vec<Event>> {
     rows.into_iter().map(Event::try_from).collect()
 }
 
+/// Convert claimed rows, then commit. On failure, roll back explicitly so row
+/// locks are released before this function returns.
+async fn commit_converted(
+    tx: Transaction<'_, Postgres>,
+    rows: Vec<EventRow>,
+) -> Result<Vec<Event>> {
+    match convert_all(rows) {
+        Ok(events) => {
+            tx.commit().await?;
+            Ok(events)
+        }
+        Err(err) => {
+            tx.rollback().await?;
+            Err(err)
+        }
+    }
+}
+
 /// Insert a scheduled event with no Discord message or thread.
 pub async fn insert(pool: &PgPool, event: &NewEvent) -> Result<Event> {
     let guild_id = encode_snowflake(event.guild_id.get())?;
@@ -316,6 +334,7 @@ pub async fn claim_due_reminders(
     now: DateTime<Utc>,
     limit: i64,
 ) -> Result<Vec<DueReminder>> {
+    let mut tx = pool.begin().await?;
     let rows = sqlx::query_as!(
         EventRow,
         r#"UPDATE events SET reminded_at = $1
@@ -334,10 +353,11 @@ pub async fn claim_due_reminders(
         now,
         limit,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    let mut due = Vec::with_capacity(rows.len());
-    for event in convert_all(rows)? {
+    let events = commit_converted(tx, rows).await?;
+    let mut due = Vec::with_capacity(events.len());
+    for event in events {
         let minutes = i64::from(event.reminder_minutes.unwrap_or(0));
         let reminder_at = event.starts_at - chrono::Duration::minutes(minutes);
         let skip_late = now - reminder_at > chrono::Duration::hours(1);
@@ -354,6 +374,7 @@ pub async fn claim_due_endings(
     now: DateTime<Utc>,
     limit: i64,
 ) -> Result<Vec<Event>> {
+    let mut tx = pool.begin().await?;
     let rows = sqlx::query_as!(
         EventRow,
         r#"UPDATE events SET status = 'ended', updated_at = $1
@@ -371,9 +392,9 @@ pub async fn claim_due_endings(
         now,
         limit,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    let mut events = convert_all(rows)?;
+    let mut events = commit_converted(tx, rows).await?;
     events.sort_by_key(|event| (event.starts_at, event.id));
     Ok(events)
 }
@@ -385,6 +406,7 @@ pub async fn claim_due_archives(
     now: DateTime<Utc>,
     limit: i64,
 ) -> Result<Vec<Event>> {
+    let mut tx = pool.begin().await?;
     let rows = sqlx::query_as!(
         EventRow,
         r#"UPDATE events SET archived_at = $1
@@ -403,9 +425,9 @@ pub async fn claim_due_archives(
         now,
         limit,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    let mut events = convert_all(rows)?;
+    let mut events = commit_converted(tx, rows).await?;
     events.sort_by_key(|event| (event.starts_at, event.id));
     Ok(events)
 }
