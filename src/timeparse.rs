@@ -56,8 +56,6 @@ fn normalize_when(input: &str) -> Option<String> {
 
 /// Parse English relative or absolute input in the given timezone and return
 /// UTC. Use now as the reference and reject results at or before now.
-// S6 removes this allowance when it calls the parser.
-#[allow(dead_code)]
 pub fn parse_when(
     input: &str,
     tz: Tz,
@@ -91,8 +89,6 @@ pub fn parse_when(
 }
 
 /// Parse an optional humantime duration to whole minutes. Blank input is None.
-// S6 removes this allowance when it calls the parser.
-#[allow(dead_code)]
 pub fn parse_duration(input: Option<&str>) -> Result<Option<i32>, TimeParseError> {
     let Some(input) = input.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);

@@ -1,4 +1,4 @@
-#![allow(dead_code)] // Callers arrive in later slices; remove when the db layer is wired in.
+#![allow(dead_code)] // The orchestrator removes this after S8 and S9 merge.
 
 pub mod events;
 pub mod rsvps;
