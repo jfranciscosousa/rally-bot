@@ -8,6 +8,8 @@ use std::str::FromStr;
 use super::{DbError, Result, decode_snowflake, encode_snowflake};
 
 #[derive(Clone, Debug)]
+// Mirrors the full table row; some columns have no reader yet.
+#[allow(dead_code)]
 pub struct GuildSettings {
     pub guild_id: GuildId,
     pub events_channel_id: Option<ChannelId>,

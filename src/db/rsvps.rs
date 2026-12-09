@@ -13,6 +13,8 @@ pub enum RsvpStatus {
 }
 
 #[derive(Clone, Debug)]
+// Mirrors the full table row; some columns have no reader yet.
+#[allow(dead_code)]
 pub struct Rsvp {
     pub event_id: EventId,
     pub user_id: UserId,

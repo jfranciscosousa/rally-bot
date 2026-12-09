@@ -18,6 +18,8 @@ pub enum EventStatus {
 }
 
 #[derive(Clone, Debug)]
+// Mirrors the full table row; some columns have no reader yet.
+#[allow(dead_code)]
 pub struct Event {
     pub id: EventId,
     pub guild_id: GuildId,
