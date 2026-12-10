@@ -1,23 +1,92 @@
 # Rally
 
-A lean Rust Discord bot for events, RSVPs, and event threads.
+Rally is a Discord bot that helps a group plan events. Members create events, RSVP with buttons, and talk in a thread for each event. One instance serves many servers.
 
-## Add Rally to a server
+## Features
 
-1. In the Discord Developer Portal, enable **Guild Install** and select the `bot` and `applications.commands` scopes. Enable **Public Bot** if people other than the application owner should be able to invite Rally.
-2. Start Rally with `DISCORD_TOKEN` and `DATABASE_URL`. One instance serves all installed servers. No server ID is required.
-3. Open the Rally homepage at `/` on `HEALTH_PORT` (8080 by default). Click **Add Rally to Discord**, select a server you manage, and run `/settings` to choose that server's events channel.
+- `/event` opens a form for a new event. Rally posts an embed with **Going**, **Maybe**, and **Not going** buttons in the events channel and opens a thread for the event.
+- Rally posts a copy of the event card with the same buttons inside the thread. Members can RSVP from either copy.
+- Members who choose **Going** or **Maybe** join the event thread.
+- The creator or a server admin can edit or cancel an event with the **Manage** button.
+- Rally sends a reminder in the thread before the event starts. It pings members who chose **Going** or **Maybe**.
+- Rally marks events as ended when they finish and archives their threads 24 hours after the start.
+- **Add to calendar** sends a private `.ics` file for an event. See [Add an event to your calendar](#add-an-event-to-your-calendar).
+- `/events` lists upcoming events.
+- `/settings` (admins only) sets the events channel, the default timezone, and the default reminder for the server.
 
-To share the homepage, route a public HTTPS domain to the same port. The homepage builds the invite link from Rally's Discord application ID. No extra environment variable is required. Keep health checks pointed at `/health`.
+The **When** field accepts English dates such as `friday 8pm`, `31st december 7pm`, or `2026-12-20 21:00`. The **Duration** field accepts values such as `3h` or `90m`.
 
-See [the plan](docs/PLAN.md#bot-permissions) for bot permissions.
+## Run Rally
+
+### Requirements
+
+- A Discord application with a bot user.
+- PostgreSQL.
+- Docker, or Rust 1.94 or later to build from source.
+
+### Configure the Discord application
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), open your application.
+2. Under **Installation**, enable **Guild Install** with the `bot` and `applications.commands` scopes.
+3. Give the bot these permissions: View Channel, Send Messages, Embed Links, Attach Files, Create Public Threads, Send Messages in Threads, and Manage Threads.
+4. Enable **Public Bot** if people other than the application owner must be able to add Rally.
+5. Copy the bot token. Rally does not need privileged intents.
+
+### Environment variables
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `DISCORD_TOKEN` | Yes | | Discord bot token. Keep it secret. |
+| `DATABASE_URL` | Yes | | PostgreSQL connection string. |
+| `HEALTH_PORT` | No | `8080` | Port for the homepage and `/health`. |
+| `RUST_LOG` | No | `info` | Log filter. Rally writes JSON logs to stdout. |
+
+See [`.env.example`](.env.example).
+
+### Start
+
+With Docker:
+
+```sh
+docker build --tag rally-bot .
+docker run --env-file .env --publish 8080:8080 rally-bot
+```
+
+From source:
+
+```sh
+set -a; . ./.env; set +a
+cargo run --release
+```
+
+Rally does not read `.env` files itself. Export the variables before you start it.
+
+Rally applies database migrations on startup. Run one instance for each Discord token. Two instances with the same token handle the same interactions.
+
+### Add Rally to a server
+
+1. Open the homepage at `http://<host>:<HEALTH_PORT>/`.
+2. Click **Add Rally to Discord** and select a server that you manage.
+3. In that server, run `/settings channel:#events` to choose the events channel. Members cannot create events until an admin sets the channel. Rally reports any permissions that it does not have in that channel.
+
+To share the homepage, route a public HTTPS domain to `HEALTH_PORT`. Rally builds the invite link from its Discord application ID.
+
+### Health checks
+
+`GET /health` returns `200` only when the Discord gateway is connected and the database responds. The Docker image has no shell or curl, so it uses `/bot healthcheck` as its `HEALTHCHECK`.
 
 ## Add an event to your calendar
 
 Select **Add to calendar** on the event post. For an older post without the button, right-click it on desktop or press and hold it on mobile, then select **Apps → Add to calendar**.
 
-Rally sends a private reply with an `.ics` file and a Google Calendar shortcut when the details fit in a link. Open or import the file in your calendar app. If Discord only downloads it, open it from your device's files or use your calendar app's import option.
+Rally sends a private reply with an `.ics` file. It also adds a Google Calendar link when the details fit in a link. Open or import the file in your calendar app. If Discord only downloads the file, open it from your device's files or use the import option of your calendar app.
 
 If the event has no duration, the export uses one hour. The export does not sync later edits or cancellations.
 
-If Discord blocks the attachment in an existing server, grant Rally **Attach Files** in the events channel.
+If Discord blocks the attachment in an existing server, give Rally the **Attach Files** permission in the events channel.
+
+## Contribute
+
+See [AGENTS.md](AGENTS.md) for the code layout, conventions, and required checks. These instructions apply to people and coding agents.
+
+Open a pull request against `master`. The `checks` CI job must pass before the pull request can merge. Pull requests merge with squash merge only.
