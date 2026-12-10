@@ -80,7 +80,7 @@ CI runs the same checks and builds the Docker image. See [`.github/workflows/ci.
 
 ## Pull requests
 
-- Branch from `master` and open a pull request against `master`. Direct pushes to `master` are blocked.
+- Branch from `master` and open a pull request against `master`. Only the repository owner can push directly to `master`. All other changes must go through a pull request.
 - The `checks` CI job must pass before a pull request can merge.
 - Pull requests merge with squash merge only. Write the pull request title as the commit subject: short, imperative, and specific.
 - Keep each pull request to one change. Add or update tests for behavior changes.

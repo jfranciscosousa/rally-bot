@@ -89,4 +89,4 @@ If Discord blocks the attachment in an existing server, give Rally the **Attach 
 
 See [AGENTS.md](AGENTS.md) for the code layout, conventions, and required checks. These instructions apply to people and coding agents.
 
-Open a pull request against `master`. The `checks` CI job must pass before the pull request can merge. Pull requests merge with squash merge only.
+Open a pull request against `master`. Only the repository owner can push directly to `master`. The `checks` CI job must pass before the pull request can merge. Pull requests merge with squash merge only.
