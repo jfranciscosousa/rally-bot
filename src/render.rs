@@ -134,7 +134,16 @@ pub fn event_buttons(event_id: EventId, status: EventStatus) -> Vec<CreateAction
         ButtonStyle::Secondary,
         status == EventStatus::Cancelled,
     ));
-    vec![CreateActionRow::Buttons(buttons)]
+    vec![
+        CreateActionRow::Buttons(buttons),
+        CreateActionRow::Buttons(vec![button(
+            ComponentId::Calendar(event_id),
+            "📅",
+            "Add to calendar",
+            ButtonStyle::Secondary,
+            status != EventStatus::Scheduled,
+        )]),
+    ]
 }
 
 fn button(
@@ -328,7 +337,11 @@ mod tests {
             (EventStatus::Cancelled, [true; 4]),
         ] {
             let rendered = to_value(event_buttons(42, status)).unwrap();
-            assert_eq!(rendered.as_array().unwrap().len(), 1);
+            assert_eq!(rendered.as_array().unwrap().len(), 2);
+            let calendar = &rendered[1]["components"][0];
+            assert_eq!(calendar["custom_id"], "calendar:42");
+            assert_eq!(calendar["label"], "Add to calendar");
+            assert_eq!(calendar["disabled"], status != EventStatus::Scheduled);
             let row = &rendered[0];
             assert_eq!(row["type"], 1);
             let components = row["components"].as_array().unwrap();

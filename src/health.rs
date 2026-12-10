@@ -178,7 +178,7 @@ mod tests {
         assert!(page.contains("Add Rally to Discord"));
         assert!(page.contains(concat!(
             "href=\"https://discord.com/oauth2/authorize?client_id=42&amp;integration_type=0",
-            "&amp;scope=bot%20applications.commands&amp;permissions=326417533952\""
+            "&amp;scope=bot%20applications.commands&amp;permissions=326417566720\""
         )));
     }
 

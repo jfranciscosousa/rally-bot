@@ -180,7 +180,7 @@ migrations/
 
 ## Bot permissions
 
-View Channel, Send Messages, Embed Links, Create Public Threads, Send Messages in Threads, Manage Threads (archive and lock). No privileged intents.
+View Channel, Send Messages, Embed Links, Attach Files (calendar export), Create Public Threads, Send Messages in Threads, Manage Threads (archive and lock). No privileged intents.
 
 ## Health
 

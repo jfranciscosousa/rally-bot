@@ -7,7 +7,7 @@ use std::fmt;
 use serenity::all::{ComponentInteraction, Context, InteractionId};
 
 use crate::{
-    Data, Error,
+    Data, Error, calendar,
     db::{EventId, RsvpStatus},
 };
 
@@ -15,6 +15,7 @@ use crate::{
 pub enum ComponentId {
     Rsvp(EventId, RsvpStatus),
     Manage(EventId),
+    Calendar(EventId),
     Edit(EventId),
     Cancel(EventId),
     Retry(InteractionId),
@@ -36,6 +37,7 @@ impl ComponentId {
                 Some(Self::Rsvp(parse_event_id(id)?, status))
             }
             "manage" => Some(Self::Manage(parse_event_id(rest)?)),
+            "calendar" => Some(Self::Calendar(parse_event_id(rest)?)),
             "edit" => Some(Self::Edit(parse_event_id(rest)?)),
             "cancel" => Some(Self::Cancel(parse_event_id(rest)?)),
             "retry" => {
@@ -59,6 +61,7 @@ impl fmt::Display for ComponentId {
                 write!(f, "rsvp:{id}:{status}")
             }
             Self::Manage(id) => write!(f, "manage:{id}"),
+            Self::Calendar(id) => write!(f, "calendar:{id}"),
             Self::Edit(id) => write!(f, "edit:{id}"),
             Self::Cancel(id) => write!(f, "cancel:{id}"),
             Self::Retry(id) => write!(f, "retry:{id}"),
@@ -88,6 +91,9 @@ pub async fn route(
             rsvp::handle(ctx, data, interaction, id, status).await
         }
         Some(ComponentId::Manage(id)) => manage::handle_manage(ctx, data, interaction, id).await,
+        Some(ComponentId::Calendar(id)) => {
+            calendar::handle_button(ctx, data, interaction, id).await
+        }
         Some(ComponentId::Edit(id)) => manage::handle_edit(ctx, data, interaction, id).await,
         Some(ComponentId::Cancel(id)) => manage::handle_cancel(ctx, data, interaction, id).await,
         Some(ComponentId::Retry(id)) => retry::handle(ctx, data, interaction, id).await,
@@ -106,6 +112,7 @@ mod tests {
             (ComponentId::Rsvp(42, RsvpStatus::Maybe), "rsvp:42:maybe"),
             (ComponentId::Rsvp(42, RsvpStatus::No), "rsvp:42:no"),
             (ComponentId::Manage(42), "manage:42"),
+            (ComponentId::Calendar(42), "calendar:42"),
             (ComponentId::Edit(42), "edit:42"),
             (ComponentId::Cancel(i64::MAX), "cancel:9223372036854775807"),
             (
@@ -128,6 +135,7 @@ mod tests {
             "manage",
             "manage:",
             "manage:0",
+            "calendar:0",
             "edit:-1",
             "edit:+1",
             "edit: 1",

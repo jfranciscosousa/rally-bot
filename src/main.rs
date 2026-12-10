@@ -1,3 +1,4 @@
+mod calendar;
 mod commands;
 mod config;
 mod db;
@@ -93,6 +94,7 @@ async fn run() -> Result<(), Error> {
                 commands::settings::settings(),
                 commands::event::event(),
                 commands::events::events(),
+                calendar::add_to_calendar(),
             ],
             initialize_owners: false,
             event_handler: |framework, event| Box::pin(handle_event(framework, event)),
