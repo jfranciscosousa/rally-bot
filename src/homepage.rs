@@ -2,7 +2,7 @@ use axum::{Router, response::Html, routing::get};
 use serenity::all::{ApplicationId, Permissions};
 
 const PAGE: &str = include_str!("homepage.html");
-const BOT_PERMISSIONS: Permissions = Permissions::VIEW_CHANNEL
+pub const BOT_PERMISSIONS: Permissions = Permissions::VIEW_CHANNEL
     .union(Permissions::SEND_MESSAGES)
     .union(Permissions::EMBED_LINKS)
     .union(Permissions::CREATE_PUBLIC_THREADS)

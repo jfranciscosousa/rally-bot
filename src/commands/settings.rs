@@ -3,9 +3,10 @@ use std::str::FromStr;
 use anyhow::Context as _;
 use chrono_tz::Tz;
 use poise::CreateReply;
-use serenity::all::{ChannelId, CreateAutocompleteResponse, GuildChannel, Permissions};
+use serenity::all::{ChannelId, CreateAutocompleteResponse, GuildId, HttpError, Permissions};
 
 use crate::db::settings::{self, GuildSettings, SettingsPatch};
+use crate::homepage::BOT_PERMISSIONS;
 use crate::{CommandContext, Error};
 
 use super::ReminderChoice;
@@ -23,7 +24,7 @@ pub async fn settings(
     ctx: CommandContext<'_>,
     #[description = "Text channel for new events"]
     #[channel_types("Text")]
-    channel: Option<GuildChannel>,
+    channel: Option<ChannelId>,
     #[description = "Default IANA timezone"]
     #[autocomplete = "autocomplete_timezone"]
     timezone: Option<String>,
@@ -45,11 +46,7 @@ pub async fn settings(
         return Ok(());
     }
 
-    let patch = match build_patch(
-        channel.as_ref().map(|c| c.id),
-        timezone.as_deref(),
-        reminder,
-    ) {
+    let patch = match build_patch(channel, timezone.as_deref(), reminder) {
         Ok(patch) => patch,
         Err(message) => {
             ctx.send(CreateReply::default().content(message).ephemeral(true))
@@ -59,6 +56,14 @@ pub async fn settings(
     };
 
     let guild_id = ctx.guild_id().context("settings used outside a guild")?;
+    if let Some(channel_id) = channel {
+        let access = check_bot_access(ctx, guild_id, channel_id).await?;
+        if let Some(message) = access_problem_message(channel_id, &access) {
+            ctx.send(CreateReply::default().content(message).ephemeral(true))
+                .await?;
+            return Ok(());
+        }
+    }
     let pool = &ctx.data().pool;
     let current = if channel.is_none() && timezone.is_none() && reminder.is_none() {
         settings::get_or_create(pool, guild_id).await?
@@ -73,6 +78,78 @@ pub async fn settings(
     )
     .await?;
     Ok(())
+}
+
+/// What Rally can do in a channel.
+#[derive(Debug, PartialEq, Eq)]
+enum BotAccess {
+    Full,
+    /// Rally cannot see the channel, so its other permissions are unknown.
+    Hidden,
+    Missing(Permissions),
+}
+
+/// Check the bot's own permissions in the channel. The check does not use
+/// the cache, so it makes three HTTP calls.
+async fn check_bot_access(
+    ctx: CommandContext<'_>,
+    guild_id: GuildId,
+    channel_id: ChannelId,
+) -> Result<BotAccess, Error> {
+    let http = &ctx.serenity_context().http;
+    let channel = match http.get_channel(channel_id).await {
+        Ok(channel) => channel,
+        Err(serenity::Error::Http(HttpError::UnsuccessfulRequest(response)))
+            if matches!(response.error.code, 50001 | 10003) =>
+        {
+            return Ok(BotAccess::Hidden);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let channel = channel
+        .guild()
+        .context("selected channel is not a server channel")?;
+    let guild = http.get_guild(guild_id).await?;
+    let member = http.get_member(guild_id, ctx.framework.bot_id()).await?;
+    let missing = BOT_PERMISSIONS - guild.user_permissions_in(&channel, &member);
+    Ok(if missing.is_empty() {
+        BotAccess::Full
+    } else {
+        BotAccess::Missing(missing)
+    })
+}
+
+/// Return the user-facing message, or `None` when Rally has full access.
+fn access_problem_message(channel: ChannelId, access: &BotAccess) -> Option<String> {
+    let missing = match access {
+        BotAccess::Full => return None,
+        BotAccess::Hidden => {
+            return Some(format!(
+                "⚠️ Rally cannot see <#{channel}>, so the events channel is **not changed**.\n\
+                 Give Rally these permissions in that channel:\n{}\n\
+                 Open the channel, choose **Edit Channel → Permissions**, add Rally, \
+                 then run `/settings` again.",
+                permission_list(BOT_PERMISSIONS)
+            ));
+        }
+        BotAccess::Missing(missing) => *missing,
+    };
+    Some(format!(
+        "⚠️ Rally is missing permissions in <#{channel}>, so the events channel is **not changed**.\n\
+         Missing:\n{}\n\
+         Open the channel, choose **Edit Channel → Permissions**, allow these for Rally, \
+         then run `/settings` again.",
+        permission_list(missing)
+    ))
+}
+
+fn permission_list(permissions: Permissions) -> String {
+    permissions
+        .get_permission_names()
+        .iter()
+        .map(|name| format!("• {name}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Build a patch from command options. The error is the user-facing message.
@@ -194,6 +271,28 @@ mod tests {
         let patch = build_patch(None, None, Some(ReminderChoice::Hour1)).unwrap();
         assert_eq!(patch.default_reminder_minutes, Some(Some(60)));
         assert!(patch.default_tz.is_none() && patch.events_channel_id.is_none());
+    }
+
+    #[test]
+    fn full_access_has_no_message() {
+        assert!(access_problem_message(ChannelId::new(5), &BotAccess::Full).is_none());
+    }
+
+    #[test]
+    fn missing_permissions_are_named() {
+        let access = BotAccess::Missing(Permissions::EMBED_LINKS | Permissions::MANAGE_THREADS);
+        let text = access_problem_message(ChannelId::new(5), &access).unwrap();
+        assert!(text.contains("<#5>"));
+        assert!(text.contains("• Embed Links") && text.contains("• Manage Threads"));
+        assert!(!text.contains("Send Messages"));
+    }
+
+    #[test]
+    fn hidden_channel_lists_every_required_permission() {
+        let text = access_problem_message(ChannelId::new(5), &BotAccess::Hidden).unwrap();
+        for name in BOT_PERMISSIONS.get_permission_names() {
+            assert!(text.contains(name), "{name}");
+        }
     }
 
     #[test]
