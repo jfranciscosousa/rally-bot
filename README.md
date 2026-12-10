@@ -22,7 +22,7 @@ The **When** field accepts English dates such as `friday 8pm`, `31st december 7p
 
 - A Discord application with a bot user.
 - PostgreSQL.
-- Docker, or Rust 1.94 or later to build from source.
+- Docker to run the image, or Rust 1.94 or later to build from source.
 
 ### Configure the Discord application
 
@@ -60,6 +60,8 @@ cargo run --release
 ```
 
 Rally does not read `.env` files itself. Export the variables before you start it.
+
+For local development, use mise instead. It installs the tools, runs a local PostgreSQL, and loads `.env` for you. See [Set up](AGENTS.md#set-up).
 
 Rally applies database migrations on startup. Run one instance for each Discord token. Two instances with the same token handle the same interactions.
 

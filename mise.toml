@@ -1,0 +1,53 @@
+[tools]
+rust = { version = "1.98.1", components = "rustfmt,clippy" }
+postgres = "18.7"
+"cargo:sqlx-cli" = { version = "0.9.1", default-features = false, features = "postgres,rustls" }
+
+[env]
+# Each checkout or worktree gets its own cluster, with trust authentication on TCP
+# only. The port comes from the checkout path, so clusters in different worktrees
+# can run at the same time. Separate clusters are necessary because sqlx test
+# database names depend only on the test path. To use a different port, set
+# PGPORT and DATABASE_URL in mise.local.toml.
+PGDATA = "{{config_root}}/.postgres"
+PGHOST = "127.0.0.1"
+PGPORT = '''{{ exec(command="echo $((20000 + $(printf %s '" ~ config_root ~ "' | cksum | cut -d ' ' -f1) % 10000))") }}'''
+PGUSER = "postgres"
+DATABASE_URL = "postgres://postgres@127.0.0.1:{{env.PGPORT}}/rally"
+# Values in .env override the defaults above.
+_.file = ".env"
+
+[tasks."db:start"]
+description = "Start the local PostgreSQL cluster. Create it on the first run."
+run = """
+if pg_ctl --pgdata="$PGDATA" status >/dev/null 2>&1; then exit 0; fi
+if [ ! -f "$PGDATA/PG_VERSION" ]; then
+  initdb --username=postgres --auth=trust --encoding=UTF8 --pgdata="$PGDATA" >/dev/null
+fi
+pg_ctl --pgdata="$PGDATA" --log="$PGDATA/server.log" --wait \
+  -o "-p $PGPORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=''" start
+"""
+
+[tasks."db:stop"]
+description = "Stop the local PostgreSQL cluster."
+run = 'pg_ctl --pgdata="$PGDATA" status >/dev/null && pg_ctl --pgdata="$PGDATA" --mode=fast stop || true'
+
+[tasks."db:setup"]
+description = "Start PostgreSQL, create the database, and apply migrations."
+depends = ["db:start"]
+run = ["cargo sqlx database create", "cargo sqlx migrate run"]
+
+[tasks.check]
+description = "Run all checks that must pass before a commit."
+depends = ["db:setup"]
+run = [
+  "cargo fmt --check",
+  "cargo clippy --all-targets --message-format short -- -D warnings",
+  "cargo test --message-format short",
+  "cargo sqlx prepare --check",
+]
+
+[tasks.dev]
+description = "Run Rally with the settings from .env."
+depends = ["db:setup"]
+run = "cargo run"

@@ -43,29 +43,47 @@ Stack: Rust 2024, poise and Serenity, PostgreSQL and SQLx, Tokio, axum, and rust
 
 ## Set up
 
-1. Install Rust 1.94 or later and PostgreSQL.
-2. Install the SQLx CLI. CI uses version 0.9.1:
+Use [mise](https://mise.jdx.dev) on the host. Do not use Docker for development. [`mise.toml`](mise.toml) pins Rust, PostgreSQL, and the SQLx CLI, sets the database environment, and defines the tasks below.
+
+1. Install mise and [activate it in your shell](https://mise.jdx.dev/getting-started.html).
+2. In the checkout, trust the config and install the tools:
 
    ```sh
-   cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features postgres,rustls
+   mise trust
+   mise install
    ```
 
-3. Start PostgreSQL. With Docker, `docker compose up -d` starts a development database on port 5433. You can also use your own server.
-4. Point `DATABASE_URL` at the database, then apply the migrations:
+3. Create and start the local database, then apply the migrations:
 
    ```sh
-   export DATABASE_URL=postgres://postgres@127.0.0.1:5433/rally
-   cargo sqlx database create
-   cargo sqlx migrate run
+   mise run db:setup
    ```
 
-Tests that use `#[sqlx::test]` create and drop their own databases. The database user must be able to create databases.
+| Task | Purpose |
+|---|---|
+| `mise run db:setup` | Start PostgreSQL, create the database, and apply migrations. |
+| `mise run db:start` | Start PostgreSQL. The first run creates the cluster. |
+| `mise run db:stop` | Stop PostgreSQL. |
+| `mise run check` | Run all required checks. |
+| `mise run dev` | Run the bot with the settings from `.env`. |
 
-To run the bot locally, see [README.md](README.md#run-rally). Use a test Discord application, or stop the deployed bot while you run a local instance with the same token.
+The database cluster is in `.postgres/` in the checkout. It uses trust authentication and listens only on `127.0.0.1`. To start over, run `mise run db:stop`, delete `.postgres/`, and run `mise run db:setup`.
+
+Without shell activation, prefix commands with `mise exec --`, for example `mise exec -- cargo test`.
+
+### Worktrees
+
+Each checkout and worktree has its own cluster. mise derives the PostgreSQL port from the checkout path, so clusters in different worktrees can run at the same time. Run `mise trust`, then `mise run db:setup`, in each new worktree. Run `mise exec -- printenv PGPORT` to see the port. If the port is in use, set `PGPORT` and `DATABASE_URL` in `mise.local.toml`.
+
+Do not point two worktrees at the same cluster. The `#[sqlx::test]` test database names depend only on the test path, so test runs at the same time on one cluster interfere with each other.
+
+### Run the bot
+
+Copy `.env.example` to `.env` and set `DISCORD_TOKEN`. Then run `mise run dev`. mise loads `.env`, and values in `.env` override the defaults in `mise.toml`. Use a test Discord application, or stop the deployed bot while you run a local instance with the same token.
 
 ## Checks
 
-All of these must pass before you commit:
+All of these must pass before you commit. `mise run check` starts the database and runs them all:
 
 ```sh
 cargo fmt --check
