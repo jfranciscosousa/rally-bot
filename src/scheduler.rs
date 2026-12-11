@@ -323,7 +323,7 @@ async fn send_reminder(
         .map(|r| r.user_id)
         .collect();
     let header = format!(
-        "\u{23f0} **{}** starts <t:{}:R>",
+        "\u{23f0} **{}** starts <t:{}:F>",
         event.title,
         event.starts_at.timestamp()
     );
@@ -640,7 +640,7 @@ mod tests {
         let post = fake.posts.lock().unwrap()[0].to_string();
         assert!(post.contains("<@10>") && post.contains("<@11>"));
         assert!(!post.contains("<@12>"));
-        assert!(post.contains(&format!("<t:{}:R>", t0().timestamp())));
+        assert!(post.contains(&format!("<t:{}:F>", t0().timestamp())));
         assert!(post.contains("Game night"));
         assert_allowed_users(&fake.posts.lock().unwrap()[0], &[10, 11]);
     }
