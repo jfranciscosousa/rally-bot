@@ -5,6 +5,10 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -29,18 +33,56 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: sqlx-cli@0.9.1
       - run: cargo fmt --check
-      - run: cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features postgres,rustls
       - run: cargo sqlx migrate run
       - run: cargo clippy --locked --all-targets --message-format short -- -D warnings
       - run: cargo test --locked --message-format short
       - run: cargo sqlx prepare --check
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: rally-bot:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Smoke-test the Docker image
-        if: ${{ hashFiles('Dockerfile') != '' }}
         run: |
-          docker build --tag rally-bot:smoke .
           status=0
           output=$(timeout 30s docker run --rm --network none rally-bot:smoke 2>&1) || status=$?
           printf '%s\n' "$output"
           test "$status" -eq 1
           grep -Fxq 'Invalid configuration: DISCORD_TOKEN is required and must not be empty' <<< "$output"
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: [checks, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ github.sha }}
+          cache-from: type=gha
