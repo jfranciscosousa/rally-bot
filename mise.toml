@@ -1,6 +1,6 @@
 [tools]
-rust = { version = "1.98.1", components = "rustfmt,clippy" }
-postgres = "18.7"
+rust = { version = "1.100.1", components = "rustfmt,clippy" }
+postgres = "19.0"
 "cargo:sqlx-cli" = { version = "0.9.1", default-features = false, features = "postgres,rustls" }
 
 [env]

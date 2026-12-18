@@ -22,7 +22,7 @@ The **When** field accepts English dates such as `friday 8pm`, `31st december 7p
 
 - A Discord application with a bot user.
 - PostgreSQL.
-- Docker to run the image, or Rust 1.94 or later to build from source.
+- Docker to run the image, or Rust 1.94 or later, OpenSSL development libraries, and `pkg-config` to build from source.
 
 ### Configure the Discord application
 
