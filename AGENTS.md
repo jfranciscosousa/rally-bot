@@ -4,7 +4,9 @@ These instructions apply to people and coding agents. See [README.md](README.md)
 
 Rally is a Discord bot that helps a group plan events. One instance serves many servers. The goal is a small, reliable bot that is simple to run and maintain.
 
-Stack: Rust 2024, poise and Serenity, PostgreSQL and SQLx, Tokio, axum, and rustls.
+Stack: Rust 2024, poise and Serenity, PostgreSQL and SQLx, Tokio, axum, native TLS for Discord, and rustls for SQLx.
+
+See [maintenance notes](docs/maintenance.md) for dependency and deployment details.
 
 ## Layout
 

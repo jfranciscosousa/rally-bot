@@ -1,6 +1,9 @@
-FROM rust:1.98.1-bookworm AS chef
+FROM rust:1.100.1-bookworm AS chef
 WORKDIR /app
-RUN cargo install cargo-chef --version 0.1.73 --locked
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libssl-dev pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+RUN cargo install cargo-chef --version 0.1.78 --locked
 ENV SQLX_OFFLINE=true
 
 FROM chef AS planner
@@ -15,7 +18,7 @@ RUN cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 FROM debian:bookworm-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/target/x86_64-unknown-linux-gnu/release/rally-bot /bot
 USER 10001:10001
