@@ -44,6 +44,7 @@ jobs:
       - run: cargo sqlx prepare --check
 
   image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
