@@ -170,9 +170,22 @@ mod tests {
             .unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        stream
+            .write_all(b"GET /favicon.svg HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut icon = String::new();
+        stream.read_to_string(&mut icon).await.unwrap();
         server.abort();
 
+        assert!(icon.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(icon.contains("content-type: image/svg+xml"));
+        assert!(icon.contains("\r\n\r\n<svg"));
         let (headers, page) = response.split_once("\r\n\r\n").unwrap();
+        assert!(page.contains("href=\"/favicon.svg\""));
         assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(headers.contains("content-type: text/html; charset=utf-8"));
         assert!(page.contains("Add Rally to Discord"));
