@@ -1,7 +1,8 @@
-use axum::{Router, response::Html, routing::get};
+use axum::{Router, http::header, response::Html, routing::get};
 use serenity::all::{ApplicationId, Permissions};
 
 const PAGE: &str = include_str!("homepage.html");
+const FAVICON: &str = include_str!("favicon.svg");
 pub const BOT_PERMISSIONS: Permissions = Permissions::VIEW_CHANNEL
     .union(Permissions::SEND_MESSAGES)
     .union(Permissions::EMBED_LINKS)
@@ -11,7 +12,12 @@ pub const BOT_PERMISSIONS: Permissions = Permissions::VIEW_CHANNEL
     .union(Permissions::MANAGE_THREADS);
 
 pub fn router(application_id: ApplicationId) -> Router {
-    Router::new().route("/", get(move || async move { page(application_id) }))
+    Router::new()
+        .route("/", get(move || async move { page(application_id) }))
+        .route(
+            "/favicon.svg",
+            get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], FAVICON) }),
+        )
 }
 
 fn page(application_id: ApplicationId) -> Html<String> {

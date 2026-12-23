@@ -20,7 +20,8 @@ See [maintenance notes](docs/maintenance.md) for dependency and deployment detai
 - `src/timeparse.rs`: Date and duration parsers.
 - `src/scheduler.rs`: Reminders and event jobs.
 - `src/health.rs`: Web server, `/health`, and the `healthcheck` subcommand.
-- `src/homepage.rs` and `src/homepage.html`: Homepage and invite link.
+- `src/homepage.rs`, `src/homepage.html`, and `src/favicon.svg`: Homepage, invite link, and icon.
+- `assets/avatar.png`: Discord app icon, a square export of `src/favicon.svg`.
 - `migrations/`: Database schema.
 - `.sqlx/`: Offline query metadata for builds without a database.
 
