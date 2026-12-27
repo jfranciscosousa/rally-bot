@@ -27,6 +27,10 @@ Blood (namespace `rally`; tests are in sibling `*_tests.blood` files):
 - `src/db/convert.blood`: Timestamp conversion.
 - `src/db/migrate.blood`: Startup migrations. It repeats `migrations/*.sql`.
 - `src/db/baseline.blood`: One-time switch from SQLx. Delete it after production has switched.
+- `src/web.blood`: Web server, `/health`, and the bot run next to them.
+- `src/health.blood`: Database check of `/health`, with a pool of one connection.
+- `src/gateway_status.blood`: Gateway state of `/health`.
+- `src/homepage.blood`: Homepage, invite link, permissions, and icon. It holds the only copy of the HTML and the SVG.
 
 Rust reference:
 
@@ -40,8 +44,8 @@ Rust reference:
 - `src/timeparse.rs`: Date and duration parsers.
 - `src/scheduler.rs`: Reminders and event jobs.
 - `src/health.rs`: Web server, `/health`, and the `healthcheck` subcommand.
-- `src/homepage.rs`, `src/homepage.html`, and `src/favicon.svg`: Homepage, invite link, and icon.
-- `assets/avatar.png`: Discord app icon, a square export of `src/favicon.svg`.
+- `src/homepage.rs`: Homepage, invite link, and icon. Its content is now in `src/homepage.blood`, so the Rust code no longer compiles.
+- `assets/avatar.png`: Discord app icon, a square export of the icon in `src/homepage.blood`.
 - `migrations/`: Database schema.
 - `.sqlx/`: Offline query metadata for builds without a database.
 

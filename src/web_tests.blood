@@ -1,0 +1,237 @@
+namespace rally
+
+test "router checks gateway and database" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(scratch_health_config(db)?)?
+        defer pool.close()
+        let status = GatewayStatus.new()
+        defer status.close()
+        let listener = http.listen(0)?
+        defer std.sys.Net.close(move listener) ?? ()
+        let port = std.sys.Net.local_port(listener)?
+        let stop = std.sync.Atomic.new(false)
+        status.note(.Resumed { shard: 0 })
+        provide { Web(status, pool, "") } {
+            scope {
+                let server = fork { serve_web(listener, stop) }
+                let healthy = fetch(port, "/health")
+                let healthy_exit = healthcheck_on(port)
+                status.note(.Disconnected { shard: 0, code: .None, reason: "test" })
+                let disconnected = fetch(port, "/health")
+                let disconnected_exit = healthcheck_on(port)
+                status.note(.Resumed { shard: 0 })
+                try { db.destroy()? } catch { e => std.sys.Stdio.eprintln("$e") }
+                let without_database = fetch(port, "/health")
+                stop.store(true, .Release)
+                server.join_ok()
+
+                assert healthy == (200, "application/json", r#"{"db":true,"gateway":true}"#)
+                assert healthy_exit == 0
+                assert disconnected == (503, "application/json", r#"{"db":true,"gateway":false}"#)
+                assert disconnected_exit == 1
+                assert without_database == (503, "application/json", r#"{"db":false,"gateway":true}"#)
+            }
+        }
+    }
+}
+
+test "homepage serves the guild invite without a gateway or database" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Nothing listens on port 1.
+        let pool = sql.pg.Pool.open(health_pool_config("postgres://postgres@127.0.0.1:1/rally")?)?
+        defer pool.close()
+        let status = GatewayStatus.new()
+        defer status.close()
+        let listener = http.listen(0)?
+        defer std.sys.Net.close(move listener) ?? ()
+        let port = std.sys.Net.local_port(listener)?
+        let stop = std.sync.Atomic.new(false)
+        provide { Web(status, pool, homepage(discord.ApplicationId.new(42))) } {
+            scope {
+                let server = fork { serve_web(listener, stop) }
+                let page = fetch(port, "/")
+                let icon = fetch(port, "/favicon.svg")
+                let health = fetch(port, "/health")
+                let unknown = fetch(port, "/nope")
+                let below_health = fetch(port, "/health/nope")
+                stop.store(true, .Release)
+                server.join_ok()
+
+                assert page.0 == 200
+                assert page.1 == "text/html; charset=utf-8"
+                assert page.2.starts_with("<!doctype html>\n")
+                assert page.2.ends_with("</html>\n")
+                assert page.2.contains("href=\"/favicon.svg\"")
+                assert page.2.contains("Add Rally to Discord")
+                assert page.2.contains("href=\"https://discord.com/oauth2/authorize?client_id=42&amp;integration_type=0&amp;scope=bot%20applications.commands&amp;permissions=326417566720\"")
+                assert icon.0 == 200
+                assert icon.1 == "image/svg+xml"
+                assert icon.2.starts_with("<svg")
+                assert health == (503, "application/json", r#"{"db":false,"gateway":false}"#)
+                assert unknown.0 == 404
+                assert below_health.0 == 404
+            }
+        }
+    }
+}
+
+test "a database that never answers makes each check fail after 2 seconds" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let database = http.listen(0)?
+        defer std.sys.Net.close(move database) ?? ()
+        let url = "postgres://postgres@127.0.0.1:${std.sys.Net.local_port(database)?}/rally?sslmode=disable"
+        let pool = sql.pg.Pool.open(health_pool_config(url)?)?
+        defer pool.close()
+        scope {
+            let mute = fork {
+                for _ in 0..2 { mute_postgres(database) ?? () }
+            }
+            // Twice, to show that the first check gave its connection slot back.
+            for _ in 0..2 {
+                let started = std.sys.Clock.now()
+                assert !database_answers(pool)
+                let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000
+                assert elapsed_ms >= 1_900 && elapsed_ms < 2_900
+            }
+            mute.join_ok()
+        }
+    }
+}
+
+test "a full pool does not hang the database check" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(scratch_health_config(db)?)?
+        defer pool.close()
+        let lease = pool.acquire()?
+        let started = std.sys.Clock.now()
+        let while_full = database_answers(pool)
+        let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000
+        pool.release(move lease)
+        let after = database_answers(pool)
+        db.destroy()?
+        assert !while_full
+        assert elapsed_ms < 2_900
+        assert after
+    }
+}
+
+test "health is down before the first connection and while reconnecting, and up after a resume" {
+    // A refused connection makes the time before the first `READY` long enough to see.
+    provide { discord.Live } {
+        let states = gateway_states([.RefuseConnection], [.RefuseConnection, .Break])?
+        assert states.seen == [false, true, false, true]
+        assert states.logins == 1
+        assert states.resumes == 1
+    }
+}
+
+test "health is down after a lost session, and up again with a new one" {
+    provide { discord.Live } {
+        let states = gateway_states([], [.ForgetSession, .Break])?
+        assert states.seen == [true, false, true]
+        assert states.logins == 2
+        assert states.resumes == 1
+    }
+}
+
+struct GatewayStates {
+    /// The gateway states that `/health` reported, in order.
+    seen: Vec<bool>,
+    logins: u64,
+    resumes: u64,
+}
+
+/// Runs the bot against a fake gateway. `before` goes wrong before the first connection, and `later`
+/// once the bot is connected.
+fn gateway_states(before: Vec<discord.gateway.Fault>, later: Vec<discord.gateway.Fault>) -> GatewayStates
+    needs { discord.Io, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio }
+    fails { sql.Error, std.sys.IoError, discord.Error } {
+    let pool = sql.pg.Pool.open(health_pool_config(std.sys.Env.var("DATABASE_URL") ?? "")?)?
+    defer pool.close()
+    let fake = discord.Fake.new()?
+    defer fake.close()
+    let status = GatewayStatus.new()
+    defer status.close()
+    let listener = http.listen(0)?
+    defer std.sys.Net.close(move listener) ?? ()
+    let port = std.sys.Net.local_port(listener)?
+    let gateway = fake.gateway().share()
+    defer gateway.close()
+    let client = fake.client()
+    for fault in before { gateway.fail_with(fault) }
+    let seen: std.sync.Mutex<Vec<bool>> = std.sync.Mutex.new([])
+    provide { Web(status, pool, "") } {
+        scope {
+            let driver = fork { drive_gateway(gateway, client, port, before, later, seen) }
+            let ended = run_with_web(client, listener, status) { ctx, id: ComponentId => try ignore_click(ctx, id) }
+            driver.join_ok()
+            assert ended is .Ok(_)
+        }
+    }
+    GatewayStates {
+        seen: std.sync.Mutex.into_inner(move seen),
+        logins: gateway.sent().filter({ frame => frame.starts_with("{\"op\":2,") }).len(),
+        resumes: gateway.sent().filter({ frame => frame.starts_with("{\"op\":6,") }).len(),
+    }
+}
+
+fn drive_gateway(
+    gateway: discord.gateway.FakeGateway,
+    client: discord.Client,
+    port: u16,
+    before: Vec<discord.gateway.Fault>,
+    later: Vec<discord.gateway.Fault>,
+    seen: std.sync.Mutex<Vec<bool>>,
+) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    defer client.stop()
+    if !before.is_empty() && !reaches(port, false, seen) { return }
+    if !reaches(port, true, seen) { return }
+    for fault in later { gateway.fail_with(fault) }
+    if !reaches(port, false, seen) { return }
+    let _ = reaches(port, true, seen)
+}
+
+/// Waits up to 40 seconds for `/health` to report this gateway state, and notes it in `seen`.
+fn reaches(port: u16, connected: bool, seen: std.sync.Mutex<Vec<bool>>) -> bool
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let want = if connected { 200 } else { 503 }
+    for _ in 0..2_000 {
+        let got = fetch(port, "/health")
+        if got.0 == want && got.2 == "{\"db\":true,\"gateway\":$connected}" {
+            seen.with { mut states => states.push(connected) }
+            return true
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}
+
+/// Status, content type and body. The status is 0 if there was no response.
+fn fetch(port: u16, path: str) -> (u16, str, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    provide { http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
+        let request = http.ClientRequest.get("http://127.0.0.1:$port$path")
+            .with_timeout(http.ClientTimeout { total_ms: 5_000 })
+        let response = http.Client.execute(request) catch { e => return (0, "", "$e") }
+        let text = std.text.from_utf8_slice(response.body.view_of()) ?? "body is not UTF-8"
+        (response.status, response.headers.get("content-type") ?? "", text)
+    }
+}
+
+fn scratch_health_config(db: Scratch) -> sql.pg.PoolConfig fails { sql.Error } {
+    let config = health_pool_config(db.url)?
+    config.pg.database = db.name.clone()
+    config
+}
+
+/// Logs one client in, then reads and never answers until the client hangs up.
+fn mute_postgres(listener: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let connection = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close(move connection) ?? ()
+    let received = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(connection, mut received, 1024)?
+    // AuthenticationOk and ReadyForQuery.
+    std.sys.Net.send(connection, [82, 0, 0, 0, 8, 0, 0, 0, 0, 90, 0, 0, 0, 5, 73])?
+    while std.sys.Net.recv_upto(connection, mut received, 1024)? > 0 {}
+}

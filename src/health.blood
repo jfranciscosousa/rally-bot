@@ -1,0 +1,41 @@
+/// The database check of `/health`.
+namespace rally
+
+/// One connection of its own, so that a full bot pool cannot delay `/health`. The pool cannot be
+/// cancelled while it waits for a permit, so its wait is as short as the check.
+pub fn health_pool_config(database_url: str) -> sql.pg.PoolConfig fails { sql.Error } {
+    let config = database_pool_config(database_url)?
+    config.max_size = 1
+    config.acquire_timeout_ms = HEALTH_DB_TIMEOUT_MS
+    config.pg.connect_timeout_ms = HEALTH_DB_TIMEOUT_MS
+    // The check is a `SELECT 1` itself.
+    config.test_on_checkout = false
+    config
+}
+
+priv const HEALTH_DB_TIMEOUT_MS: u64 = 2_000
+
+/// True if `SELECT 1` succeeds within 2 seconds. A reused connection stays open.
+pub fn database_answers(pool: sql.pg.Pool) -> bool
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks } {
+    try { with_timeout(std.time.millis(HEALTH_DB_TIMEOUT_MS.to_i64())) { select_one(pool) } } catch {
+        std.tasks.Timeout {} => false,
+    }
+}
+
+priv fn select_one(pool: sql.pg.Pool) -> bool
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let lease = pool.acquire() catch {
+        e => {
+            std.sys.Stdio.eprintln("Health check: no database connection: $e")
+            return false
+        },
+    }
+    if (try lease.conn.simple_query("SELECT 1")) is .Ok(_) {
+        pool.release(move lease)
+        true
+    } else {
+        pool.discard(move lease)
+        false
+    }
+}

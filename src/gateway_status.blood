@@ -1,0 +1,42 @@
+/// Whether the shard is connected to Discord, for `/health`.
+namespace rally
+
+/// False until the first `READY`.
+/// The web server and the watcher run on different threads, so the flag is `Shared`.
+pub struct GatewayStatus { priv connected: std.sync.Shared<std.sync.Atomic<bool>> }
+
+pub fn GatewayStatus.new() -> GatewayStatus { GatewayStatus { connected: std.sync.Shared.new_atomic(false) } }
+
+pub fn GatewayStatus.close(move status: GatewayStatus) {
+    let GatewayStatus { connected } = move status
+    std.sync.Shared.release_atomic(move connected)
+}
+
+pub fn GatewayStatus.is_connected(status: GatewayStatus) -> bool {
+    status.connected.with { flag => flag.load(.Acquire) }
+}
+
+/// Follows `events` until `stop` is set. A collector sees the events in the order in which the
+/// shard reports them. Handlers run concurrently, so they could apply an old `READY` after a newer
+/// disconnect.
+pub fn GatewayStatus.follow(status: GatewayStatus, events: discord.Collector, stop: std.sync.Atomic<bool>)
+    needs { std.sys.Clock } {
+    while !stop.load(.Acquire) {
+        let _ = events.next(250) { event =>
+            status.note(event)
+            false
+        }
+        // `next` returns at once after the client has ended.
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+/// A new session starts with `READY`, a resumed one continues with `RESUMED`. The shard reports
+/// every lost or failed connection as `Disconnected`.
+fn GatewayStatus.note(status: GatewayStatus, event: discord.Event) {
+    match event {
+        .Ready(_) | .Resumed { .. } => status.connected.with { flag => flag.store(true, .Release) },
+        .Disconnected { .. } => status.connected.with { flag => flag.store(false, .Release) },
+        _ => (),
+    }
+}
