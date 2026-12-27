@@ -104,10 +104,10 @@ CI runs the same checks and builds the Docker image. See [`.github/workflows/ci.
 
 ## Deployment
 
-A merge to `master` is a production deploy. When the CI job on `master` publishes the image to GHCR, Coolify reads it and deploys it. No one edits Coolify or starts the deployment by hand.
+A merge to `master` is a production deploy. After CI on `master` publishes the image to GHCR, the `deploy` job runs `scripts/deploy-coolify.sh`. It pins the image digest in Coolify, starts the rollout, and checks `/health`. No one edits Coolify or starts the deployment by hand.
 
 - Merge only what is ready for production. There is no step between the merge and the deploy.
-- Keep the contract with Coolify: the image name and tags that CI publishes, `/bot` as the entry point, `/bot healthcheck`, port `8080`, the `DISCORD_TOKEN` and `DATABASE_URL` variables, and `--pids-limit 1024` or higher. Blood needs task-pool carriers for timeouts; lower pids limits break timed database and Discord calls.
+- Keep the contract with Coolify: the image name that CI publishes, the digest pin and `/bot healthcheck` readiness check that the `deploy` job sets, `/bot` as the entry point, `/bot healthcheck`, port `8080`, the `DISCORD_TOKEN` and `DATABASE_URL` variables, and `--pids-limit 1024` or higher. Blood needs task-pool carriers for timeouts; lower pids limits break timed database and Discord calls.
 
 ## Pull requests
 
