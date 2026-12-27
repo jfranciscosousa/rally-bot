@@ -2,6 +2,7 @@
 
 - CI builds and tests the image on pull requests and pushes to `master`. On `master`, the publish job loads the tested image after `checks` and `image` pass. It does not rebuild the image. Coolify deploys it automatically. Rally applies migrations at startup.
 - CI and local development use PostgreSQL 18, the production version.
+- Keep the container `--pids-limit` at `1024` or higher. Blood needs task-pool carrier threads for `with_timeout`; a low limit makes health and timed Discord operations fail. `/health` reports `tasks:false` and logs the width and carrier limit when this happens.
 - The Dockerfile pins `debian:bookworm-slim` by digest for the builder and the runtime. Update both together. Blood is pinned by version and SHA-256 in the Dockerfile, CI, `mise.toml`, and `package.blood`.
 - Blood is pre-alpha, and its TLS and cryptography are unaudited. Rally uses them for Discord and for the PostgreSQL login. Checked 2026-12-27.
 - Keep Debian bookworm for the runtime. Later releases move old timezone names, such as `US/Eastern`, to the `tzdata-legacy` package, and stored events can use them.

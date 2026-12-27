@@ -40,7 +40,7 @@ All code is in the namespace `rally`. Tests are in sibling `*_tests.blood` files
 - Every server has its own settings and events. Scope all queries for commands and buttons by server.
 - The scheduler polls every 30 seconds. The jobs come from event columns, not from a jobs table. Each job claims rows with `FOR UPDATE SKIP LOCKED` and sets its marker column in the same transaction, so a job runs only once.
 - Rally uses only the `GUILDS` intent. Do not add privileged intents.
-- `/health` must return `200` only when the gateway is connected and the database responds.
+- `/health` must return `200` only when the gateway is connected, the task pool can run concurrent work, and the database responds.
 - Keep `render.blood`, `calendar.blood`, and `timeparse.blood` free of Discord requests and database calls, so unit tests can cover them directly.
 - The pool has 5 connections. Do not call `setup_thread`, `post_thread_event`, or `refresh_event_posts` inside your own transaction. That can block the pool.
 
@@ -107,7 +107,7 @@ CI runs the same checks and builds the Docker image. See [`.github/workflows/ci.
 A merge to `master` is a production deploy. When the CI job on `master` publishes the image to GHCR, Coolify reads it and deploys it. No one edits Coolify or starts the deployment by hand.
 
 - Merge only what is ready for production. There is no step between the merge and the deploy.
-- Keep the contract with Coolify: the image name and tags that CI publishes, `/bot` as the entry point, `/bot healthcheck`, port `8080`, and the `DISCORD_TOKEN` and `DATABASE_URL` variables.
+- Keep the contract with Coolify: the image name and tags that CI publishes, `/bot` as the entry point, `/bot healthcheck`, port `8080`, the `DISCORD_TOKEN` and `DATABASE_URL` variables, and `--pids-limit 1024` or higher. Blood needs task-pool carriers for timeouts; lower pids limits break timed database and Discord calls.
 
 ## Pull requests
 

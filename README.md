@@ -76,7 +76,7 @@ To share the homepage, route a public HTTPS domain to `HEALTH_PORT`. Rally build
 
 ### Health checks
 
-`GET /health` returns `200` only when the Discord gateway is connected and the database responds. The Docker image uses `/bot healthcheck` as its `HEALTHCHECK`.
+`GET /health` returns `200` only when the Discord gateway is connected, the task pool can run concurrent work, and the database responds. The JSON body has `db`, `gateway`, and `tasks` booleans. The Docker image uses `/bot healthcheck` as its `HEALTHCHECK`.
 
 ## Add an event to your calendar
 

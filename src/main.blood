@@ -49,6 +49,7 @@ pub fn main() -> u8 {
         defer std.sys.Net.close(move listener) ?? ()
         provide { discord.Live, JsonStdout(config.log_level) } {
           provide { RallyObserver } {
+            if !tasks_answer() { return stop("Task pool cannot run concurrent work. Raise the container pids limit.") }
             let token = discord.cli.token() catch { e => return discord.cli.exit_code(.Err(e)) }
             let client = discord.Client.new(token, discord.Options {
                 intents: .Only([.Guilds]),

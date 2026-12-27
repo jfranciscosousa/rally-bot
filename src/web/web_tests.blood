@@ -26,11 +26,11 @@ test "router checks gateway and database" {
                 stop.store(true, .Release)
                 server.join_ok()
 
-                assert healthy == (200, "application/json", r#"{"db":true,"gateway":true}"#)
+                assert healthy == (200, "application/json", r#"{"db":true,"gateway":true,"tasks":true}"#)
                 assert healthy_exit == 0
-                assert disconnected == (503, "application/json", r#"{"db":true,"gateway":false}"#)
+                assert disconnected == (503, "application/json", r#"{"db":true,"gateway":false,"tasks":true}"#)
                 assert disconnected_exit == 1
-                assert without_database == (503, "application/json", r#"{"db":false,"gateway":true}"#)
+                assert without_database == (503, "application/json", r#"{"db":false,"gateway":true,"tasks":true}"#)
             }
         }
     }
@@ -57,7 +57,7 @@ test "an idle partial request does not block health checks" {
                 let answer = fetch(port, "/health")
                 stop.store(true, .Release)
                 server.join_ok()
-                assert answer == (200, "application/json", r#"{"db":true,"gateway":true}"#)
+                assert answer == (200, "application/json", r#"{"db":true,"gateway":true,"tasks":true}"#)
             }
         }
         db.destroy()?
@@ -96,7 +96,7 @@ test "homepage serves the guild invite without a gateway or database" {
                 assert icon.0 == 200
                 assert icon.1 == "image/svg+xml"
                 assert icon.2.starts_with("<svg")
-                assert health == (503, "application/json", r#"{"db":false,"gateway":false}"#)
+                assert health == (503, "application/json", r#"{"db":false,"gateway":false,"tasks":true}"#)
                 assert unknown.0 == 404
                 assert below_health.0 == 404
             }
@@ -227,7 +227,7 @@ fn reaches(port: u16, connected: bool, seen: std.sync.Mutex<Vec<bool>>) -> bool
     let want = if connected { 200 } else { 503 }
     for _ in 0..2_000 {
         let got = fetch(port, "/health")
-        if got.0 == want && got.2 == "{\"db\":true,\"gateway\":$connected}" {
+        if got.0 == want && got.2 == "{\"db\":true,\"gateway\":$connected,\"tasks\":true}" {
             seen.with { mut states => states.push(connected) }
             return true
         }
