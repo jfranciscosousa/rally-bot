@@ -6,7 +6,7 @@ Rally is a Discord bot that helps a group plan events. One instance serves many 
 
 Rally runs on [Blood](https://github.com/anomalyco/blood) 0.0.25, a new language that is still pre-alpha. Do not guess its syntax or its library functions. See [Look things up](#look-things-up).
 
-Stack: Blood, [discord.blood](https://github.com/infinitytmbots/discord.blood) 0.5.1, PostgreSQL 18 with `sql.pg`, `time`, and `http`.
+Stack: Blood, [discord.blood](https://github.com/infinitytmbots/discord.blood) 0.5.1, PostgreSQL 18 with `sql.pg`, `time`, `http`, and [blood-web](https://github.com/anomalyco/blood-web) (HTML rendering only).
 
 See [maintenance notes](docs/maintenance.md) for dependency and deployment details.
 

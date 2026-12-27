@@ -8,6 +8,7 @@
 - Keep the container `--pids-limit` at `1024` or higher. Blood needs task-pool carrier threads for `with_timeout`; a low limit makes health and timed Discord operations fail. `/health` reports `tasks:false` and logs the width and carrier limit when this happens.
 - The Dockerfile pins `debian:bookworm-slim` by digest for the builder and the runtime. Update both together. Blood is pinned by version and SHA-256 in the Dockerfile, CI, `mise.toml`, and `package.blood`.
 - Blood is pre-alpha, and its TLS and cryptography are unaudited. Rally uses them for Discord and for the PostgreSQL login. Checked 2026-12-27.
+- [blood-web](https://github.com/anomalyco/blood-web) renders the homepage. It is experimental, so `package.blood` pins a commit. Upstream tests it with Blood 0.0.23, so check the homepage after each update of the commit or of Blood.
 - Keep Debian bookworm for the runtime. Later releases move old timezone names, such as `US/Eastern`, to the `tzdata-legacy` package, and stored events can use them.
 
 ## Upgrade Blood and discord.blood
