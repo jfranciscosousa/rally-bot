@@ -1,0 +1,74 @@
+/// The timezone names of the system's tzdata, and the autocomplete of the `timezone` options.
+namespace rally
+
+pub const ZONEINFO_DIR: str = "/usr/share/zoneinfo"
+
+/// The names that `matching` and `contains` use. `main` lists them once, at startup.
+pub shareable service Timezones {
+    /// Prefix matches first, then substring matches, case-insensitive, at most 25.
+    fn matching(partial: str) -> Vec<str>
+    /// True if `name` is exactly one of the names.
+    fn contains(name: str) -> bool
+}
+
+/// `names` come from [[list_timezone_names]].
+pub layer Timezones.Listed(names: Vec<str>): Timezones {
+    fn matching(partial: str) -> Vec<str> { match_timezones(names, partial) }
+    fn contains(name: str) -> bool { names.contains(name) }
+}
+
+/// The names of the zones under `dir`, in byte order, like `chrono_tz::TZ_VARIANTS`.
+pub fn list_timezone_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    add_zone_names(dir, "", mut names)?
+    names.sort()
+    names
+}
+
+priv fn add_zone_names(dir: str, prefix: str, mut names: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Copies of all zones, the rules for POSIX TZ strings, the host's zone and a placeholder.
+    let skipped: Vec<str> = ["posix", "right", "posixrules", "localtime", "Factory"]
+    for entry in std.sys.Fs.list(dir)? {
+        if prefix.is_empty() && skipped.contains(entry.name) { continue }
+        let path = "$dir/${entry.name}"
+        let name = "$prefix${entry.name}"
+        if entry.kind is .Dir {
+            add_zone_names(path, "$name/", mut names)?
+        } else if is_zone_file(path) {
+            names.push(move name)
+        }
+    }
+}
+
+/// Zone files start with `TZif`. The tables and lists beside them do not.
+priv fn is_zone_file(path: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return false }
+    bytes.len() >= 4 && bytes[0] == 'T' && bytes[1] == 'Z' && bytes[2] == 'i' && bytes[3] == 'f'
+}
+
+/// Prefix matches first, then substring matches, case-insensitive, at most 25.
+pub fn match_timezones(names: Vec<str>, partial: str) -> Vec<str> {
+    let needle = std.text.lower(partial)
+    let found: Vec<str> = []
+    let inside: Vec<str> = []
+    for name in names {
+        let lower = std.text.lower(name)
+        if lower.starts_with(needle) {
+            found.push(name.clone())
+            if found.len() == 25 { return found }
+        } else if inside.len() < 25 && lower.contains(needle) {
+            inside.push(name.clone())
+        }
+    }
+    for name in move inside {
+        if found.len() == 25 { break }
+        found.push(move name)
+    }
+    found
+}
+
+/// Answers the autocomplete of the `timezone` option of `/settings` and `/event`.
+pub fn suggest_timezones(ctx: discord.Context, typing: discord.Autocomplete) needs { discord.Io, Timezones } fails { discord.Error } {
+    if typing.option != "timezone" { return }
+    ctx.respond(Timezones.matching(typing.text))?
+}

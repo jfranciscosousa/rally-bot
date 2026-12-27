@@ -1,0 +1,72 @@
+/// The tests of `src/commands/settings.rs`, one to one. The three timezone matching tests are in
+/// `timezones_tests.blood`, and the command tests are in `run_tests.blood`.
+namespace rally
+
+test "patch_from_options" {
+    provide { std.sys.Host } {
+        provide { Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let patch = build_settings_patch(.Some(discord.ChannelId.new(5)), .Some("Europe/Lisbon"), .Some(.NoReminder))?
+            assert patch.events_channel_id == .Some(discord.ChannelId.new(5))
+            assert patch.default_tz is .Some(zone) && zone.name == "Europe/Lisbon"
+            assert patch.default_reminder_minutes == .Some(.None)
+
+            let patch = build_settings_patch(.None, .None, .Some(.Hour1))?
+            assert patch.default_reminder_minutes == .Some(.Some(60))
+            assert patch.default_tz is .None && patch.events_channel_id is .None
+        }
+    }
+}
+
+test "full_access_has_no_message" {
+    assert access_problem_message(discord.ChannelId.new(5), .Full) is .None
+}
+
+test "missing_permissions_are_named" {
+    let missing = discord.Permissions.of([.EmbedLinks, .ManageThreads]).bits
+    let text = access_problem_message(discord.ChannelId.new(5), .Missing(missing)) ?? ""
+    assert text.contains("<#5>")
+    assert text.contains("• Embed Links") && text.contains("• Manage Threads")
+    assert !text.contains("Send Messages")
+}
+
+test "hidden_channel_lists_every_required_permission" {
+    let text = access_problem_message(discord.ChannelId.new(5), .Hidden) ?? ""
+    for name in ["View Channel", "Send Messages", "Embed Links", "Attach Files", "Manage Threads", "Create Public Threads", "Send Messages in Threads"] {
+        assert text.contains(name)
+    }
+}
+
+test "invalid_timezone_is_rejected" {
+    provide { std.sys.Host } {
+        provide { Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let result = try build_settings_patch(.None, .Some("Mars/Base"), .None)
+            assert result is .Err(error) && error.message == "Unknown timezone: Mars/Base"
+        }
+    }
+}
+
+test "settings_display" {
+    provide { std.sys.Host } {
+        let s = GuildSettings {
+            guild_id: discord.GuildId.new(1),
+            events_channel_id: .None,
+            default_tz: Zone.load("UTC")?,
+            default_reminder_minutes: .None,
+            updated_at: std.time.Timestamp { ns: 0 },
+        }
+        let text = format_settings(s)
+        assert text.contains("not set") && text.contains("UTC") && text.contains("none")
+        s.events_channel_id = .Some(discord.ChannelId.new(42))
+        s.default_reminder_minutes = .Some(1440)
+        let text = format_settings(s)
+        assert text.contains("<#42>") && text.contains("1d")
+    }
+}
+
+test "the required permissions are those of the Rust invite link" {
+    let required = discord.Permissions.of([
+        .ViewChannel, .SendMessages, .EmbedLinks, .AttachFiles, .CreatePublicThreads, .SendMessagesInThreads,
+        .ManageThreads,
+    ])
+    assert required.bits == RALLY_CHANNEL_PERMISSIONS
+}

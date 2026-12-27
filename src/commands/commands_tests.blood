@@ -1,0 +1,64 @@
+/// What `/settings` and `/events` register with Discord, and helpers for the command tests.
+namespace rally
+
+@derive(discord.Events)
+enum CommandsUnderTest {
+    Settings(SettingsCommand),
+    Events(EventsCommand),
+    Autocomplete(discord.Autocomplete),
+}
+
+fn on_command_under_test(ctx: discord.Context, event: CommandsUnderTest) needs { discord.Io, sql.Db, std.sys.Fs, std.sys.Clock, Timezones } fails { discord.Error, sql.Error, DbError, ZoneError } {
+    match event {
+        .Settings(c) => c.run(ctx)?,
+        .Events(c) => c.run(ctx)?,
+        .Autocomplete(typing) => suggest_timezones(ctx, typing)?,
+    }
+}
+
+/// The output of `poise::builtins::create_application_commands` for the Rust commands
+/// (poise 0.7.1), which `register_globally` sends to Discord.
+priv const POISE_COMMANDS: str = r#"[{"name":"settings","name_localizations":{},"description":"Configure the events channel, timezone, and reminder.","description_localizations":{},"options":[{"type":7,"name":"channel","description":"Text channel for new events","required":false,"choices":[],"options":[],"channel_types":[0],"min_value":null,"max_value":null,"min_length":null,"max_length":null,"autocomplete":false},{"type":3,"name":"timezone","description":"Default IANA timezone","required":false,"choices":[],"options":[],"channel_types":[],"min_value":null,"max_value":null,"min_length":null,"max_length":null,"autocomplete":true},{"type":4,"name":"reminder","description":"Default reminder before the event","required":false,"choices":[{"name":"15m","name_localizations":{},"value":0},{"name":"30m","name_localizations":{},"value":1},{"name":"1h","name_localizations":{},"value":2},{"name":"2h","name_localizations":{},"value":3},{"name":"1d","name_localizations":{},"value":4},{"name":"none","name_localizations":{},"value":5}],"options":[],"channel_types":[],"min_value":null,"max_value":null,"min_length":null,"max_length":null,"autocomplete":false}],"default_member_permissions":"8","integration_types":[0],"contexts":[0],"nsfw":false},{"name":"events","name_localizations":{},"description":"List upcoming events with their start times, Going counts, and message links.","description_localizations":{},"options":[],"integration_types":[0],"contexts":[0],"nsfw":false}]"#
+
+/// Sorted keys, without the values that mean the same to Discord as no value: null, false and
+/// empty lists and objects.
+priv fn canonical_json(value: std.json.Value) -> str {
+    match value {
+        .Object { keys, values } => {
+            let members: Vec<str> = []
+            for i in 0..keys.len() {
+                let text = canonical_json(values[i].clone())
+                if !["null", "false", "[]", "{}"].to_vec().contains(text) {
+                    members.push("${std.json.encode(keys[i])}:$text")
+                }
+            }
+            members.sort()
+            "{${std.text.join(members, ",")}}"
+        },
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(canonical_json(items[i].clone())) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } => value.encode(),
+    }
+}
+
+/// Also without the command type 1, a slash command, which is Discord's default and which poise
+/// does not send.
+priv fn canonical_commands(json: str) -> Vec<str> fails { std.json.Bad } {
+    let list = std.json.Value.parse(json)?
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(command) {
+            out.push(canonical_json(command.clone()).replace(",\"type\":1}", "}"))
+        }
+    }
+    out
+}
+
+test "commands register like the poise commands" {
+    let ours = std.json.encode(discord.commands<CommandsUnderTest>())
+    assert canonical_commands(ours)?.len() == 2
+    assert canonical_commands(ours)? == canonical_commands(POISE_COMMANDS)?
+}

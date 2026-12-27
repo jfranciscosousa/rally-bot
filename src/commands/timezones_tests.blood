@@ -1,0 +1,55 @@
+namespace rally
+
+test "lisbon_found_by_substring" {
+    provide { std.sys.Host } {
+        let names = list_timezone_names(ZONEINFO_DIR)?
+        assert match_timezones(names, "lisbon").contains("Europe/Lisbon")
+    }
+}
+
+test "prefix_matches_come_first_and_case_is_ignored" {
+    provide { std.sys.Host } {
+        let names = list_timezone_names(ZONEINFO_DIR)?
+        let found = match_timezones(names, "EUROPE/L")
+        assert std.text.lower(found[0]).starts_with("europe/l")
+        let found = match_timezones(names, "a")
+        let inside = false
+        for name in found {
+            if std.text.lower(name).starts_with("a") { assert !inside } else { inside = true }
+        }
+    }
+}
+
+test "at_most_25_results" {
+    provide { std.sys.Host } {
+        let names = list_timezone_names(ZONEINFO_DIR)?
+        assert match_timezones(names, "").len() == 25
+        assert match_timezones(names, "a").len() == 25
+    }
+}
+
+test "prefix matches and then substring matches keep the order of the names" {
+    let names: Vec<str> = ["Africa/Lagos", "America/Lima", "Etc/UTC", "UTC", "Zulu/utc"]
+    assert match_timezones(names, "utc") == ["UTC", "Etc/UTC", "Zulu/utc"]
+    assert match_timezones(names, "A") == ["Africa/Lagos", "America/Lima"]
+    assert match_timezones(names, "mars").is_empty()
+}
+
+/// The host's tzdata decides which old aliases exist, so this checks only names that every
+/// tzdata package has.
+test "the timezone names are the zones of the system" {
+    provide { std.sys.Host } {
+        let names = list_timezone_names(ZONEINFO_DIR)?
+        for name in ["Europe/Lisbon", "America/Argentina/Buenos_Aires", "UTC", "Etc/GMT+1"] {
+            assert names.contains(name)
+        }
+        let not_zones: Vec<str> = ["posixrules", "localtime", "Factory", "zone.tab", "tzdata.zi", "leapseconds"]
+        for name in names {
+            assert !not_zones.contains(name.clone())
+            assert !name.starts_with("posix/") && !name.starts_with("right/")
+        }
+        let sorted = names.clone()
+        sorted.sort()
+        assert names == sorted
+    }
+}
