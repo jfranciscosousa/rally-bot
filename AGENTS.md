@@ -109,6 +109,13 @@ blood test
 
 CI runs the same checks and builds the Docker image. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
+## Deployment
+
+A merge to `master` is a production deploy. When the CI job on `master` publishes the image to GHCR, Coolify reads it and deploys it. No one edits Coolify or starts the deployment by hand.
+
+- Merge only what is ready for production. There is no step between the merge and the deploy.
+- Keep the contract with Coolify: the image name and tags that CI publishes, `/bot` as the entry point, `/bot healthcheck`, port `8080`, and the `DISCORD_TOKEN` and `DATABASE_URL` variables.
+
 ## Pull requests
 
 - Branch from `master` and open a pull request against `master`. Only the repository owner can push directly to `master`. All other changes must go through a pull request.
