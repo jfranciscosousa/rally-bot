@@ -35,10 +35,11 @@ priv const THREAD_TITLE_MAX: u64 = 100
 
 /// The settings of the client for the requests that the scheduler limits to 5 seconds. The client
 /// waits for a rate limit with `std.sys.Clock.sleep`, which a cancel does not stop. These settings
-/// keep such a wait inside the limit.
+/// keep such a wait inside the limit, with a margin so that the client returns its own error before
+/// the outer timeout cancels it and hides the reason.
 pub fn bounded_rest_config() -> discord.rest.Config {
     // A repeat also waits with `std.sys.Clock.sleep`, so there is none.
-    discord.rest.Config { max_wait_ms: 5_000, timeout_total_ms: .Some(5_000), max_retries: 0 }
+    discord.rest.Config { max_wait_ms: 4_000, timeout_total_ms: .Some(4_000), max_retries: 0 }
 }
 
 /// The real Discord requests.

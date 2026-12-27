@@ -149,7 +149,7 @@ test "a real request without an answer is cancelled and does not block the other
                 let start = std.sys.Clock.now()
                 assert fails_tick(at(-100))
                 let took = elapsed_ms(start)
-                assert took >= 10_000 && took < 20_000
+                assert took >= 7_000 && took < 20_000
                 assert reload(silent)?.thread_controls_message_id is .None
                 assert reload(due)?.thread_id is .None
 
@@ -164,7 +164,7 @@ test "a real request without an answer is cancelled and does not block the other
                 let created: Option<()> = try setup_thread(due.id)
                 assert created is .None
                 let took = elapsed_ms(start)
-                assert took >= 5_000 && took < 7_000
+                assert took >= 3_500 && took < 7_000
             }
         }
         db.destroy()?
