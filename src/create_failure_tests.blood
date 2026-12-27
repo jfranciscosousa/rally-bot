@@ -92,3 +92,34 @@ test "creation rolls back on parent failure but keeps a published event on later
       }
     }
 }
+
+test "a forged channel in the form does not move the event post" {
+    provide { std.sys.Host, std.Log.Null } {
+      provide { discord.Live, Timezones.Listed(["Europe/Lisbon"]) } {
+        let db = migrated()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        let cache = RetryCache.new()
+        defer cache.close()
+        let fake = discord.Fake.new()?
+        defer fake.close()
+        let patient = fake.api().client()?
+        let bounded = fake.api().client(bounded_rest_config()) catch { e => { patient.close(); fail e } }
+        provide { sql.pg.Pooled(pool), DiscordActions.Live(move patient, move bounded) } {
+            configure_event_test()?
+            assert rally_handle(fake, pool, cache, fake.command("event")) is .Handled
+            let .Some(modal) = fake.form() else { assert false; return }
+            let .Some(state) = discord.InCustomId.from_part<FormState>(modal.custom_id[6..].clone()) else { assert false; return }
+            let .Create(options) = state.target else { assert false; return }
+            let forged = CreateOptions { channel: discord.ChannelId.new(999), ..options.clone() }
+            state.target = .Create(move forged)
+            modal.custom_id = "event:${discord.InCustomId.to_part<FormState>(state)}"
+            stub_event_thread(fake, 301)
+            assert rally_handle(fake, pool, cache, form_submission(fake, modal, "Game night", "tomorrow 9pm")) is .Handled
+            assert requests_to(fake, "POST /channels/999/messages") == 0
+            assert sql.column<i64>(sql"SELECT channel_id FROM events")? == [100]
+        }
+        db.destroy()?
+      }
+    }
+}

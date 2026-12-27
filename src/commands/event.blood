@@ -54,8 +54,16 @@ pub fn submit_create(ctx: discord.Context, cache: RetryCache, options: CreateOpt
         },
     }
     ctx.defer_reply(ephemeral: true)?
+    // The form's ID comes back from the user's Discord client, so its channel can be forged.
+    let configured: Option<discord.ChannelId> = try { GuildSettings.get_or_create(options.guild)?.events_channel_id } catch {
+        ZoneError.Unknown(_) => create_step_failed("load the settings for", "Unknown stored timezone"),
+        DbError.InvalidSnowflake(id) => create_step_failed("load the settings for", "Invalid Discord ID $id"),
+        DbError.InvalidStoredSnowflake(id) => create_step_failed("load the settings for", "Invalid stored Discord ID $id"),
+        e => create_step_failed("load the settings for", "$e"),
+    }
+    let .Some(channel) = configured else { return ctx.edit_reply(CREATE_FAILED)? }
     let new_event = NewEvent {
-        guild_id: options.guild, channel_id: options.channel, creator_id: creator,
+        guild_id: options.guild, channel_id: channel, creator_id: creator,
         details: move details, tz: move zone, reminder_minutes: options.reminder,
     }
     let event: Option<Event> = try { .Some(Event.insert(new_event)?) } catch {
