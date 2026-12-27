@@ -22,6 +22,7 @@ Blood (namespace `rally`; tests are in sibling `*_tests.blood` files):
 - `src/zone.blood`: Timezones.
 - `src/component_id.blood`: Button IDs.
 - `src/discord_actions.blood`: The Discord requests of the scheduler.
+- `src/scheduler.blood`: Reminders, event jobs, thread setup, and the poll loop.
 - `src/db/pool.blood`: Pool limits.
 - `src/db/settings.blood`, `src/db/events.blood`, `src/db/rsvps.blood`: Queries and scheduler claims.
 - `src/db/convert.blood`: Timestamp conversion.

@@ -1,5 +1,5 @@
 /// The Discord requests that the scheduler makes (`DiscordActions` in `src/scheduler.rs`), as a
-/// service, so that tests can replace Discord.
+/// service, so that tests can replace Discord. `DiscordActions.Live` makes the real ones.
 namespace rally
 
 /// Discord's JSON error code for "a thread already exists for this message".
@@ -29,4 +29,91 @@ pub shareable service DiscordActions {
     fn create_thread(channel: discord.ChannelId, message: discord.MessageId, title: str) -> discord.ChannelId
         fails { ActionError }
     fn add_thread_member(thread: discord.ChannelId, user: discord.UserId) fails { ActionError }
+}
+
+/// Discord's limit for the name of a thread, in characters.
+priv const THREAD_TITLE_MAX: u64 = 100
+
+/// The settings of the client for the requests that the scheduler limits to 5 seconds. The client
+/// waits for a rate limit with `std.sys.Clock.sleep`, which a cancel does not stop. These settings
+/// keep such a wait inside the limit.
+pub fn bounded_rest_config() -> discord.rest.Config {
+    // A repeat also waits with `std.sys.Clock.sleep`, so there is none.
+    discord.rest.Config { max_wait_ms: 5_000, timeout_total_ms: .Some(5_000), max_retries: 0 }
+}
+
+/// The real Discord requests.
+///
+/// `bounded` sends the requests that the scheduler limits to 5 seconds while it holds a row lock:
+/// posts with a nonce, thread creation and edits. Make it with [[bounded_rest_config]]. `patient`
+/// sends the others, and waits for rate limits as long as its settings say.
+pub layer DiscordActions.Live(move patient: discord.rest.Client, move bounded: discord.rest.Client): DiscordActions
+    needs { discord.rest.Io } {
+    defer discord.rest.Client.close(move patient)
+    defer discord.rest.Client.close(move bounded)
+
+    fn post_message(channel: discord.ChannelId, message: discord.MessageOptions, nonce: Option<str>)
+        -> discord.MessageId fails { ActionError } {
+        let options = message.clone()
+        options.allowed_mentions = .Some(options.allowed_mentions.clone() ?? discord.AllowedMentions.none())
+        if nonce is .Some(value) {
+            create_message(bounded, channel, options.to_body(value))?
+        } else {
+            create_message(patient, channel, options.to_body())?
+        }
+    }
+    fn edit_event_message(channel: discord.ChannelId, message: discord.MessageId, edit: discord.MessageEdit)
+        fails { ActionError } {
+        let options = edit.clone()
+        options.allowed_mentions = .Some(options.allowed_mentions.clone() ?? discord.AllowedMentions.none())
+        if (try bounded.edit_message(channel, message, options)) is .Err(e) { fail action_error(e) }
+    }
+    fn archive_thread(thread: discord.ChannelId) fails { ActionError } {
+        if (try patient.edit_channel(thread, discord.ChannelEdit { archived: .Some(true) })) is .Err(e) {
+            fail action_error(e)
+        }
+    }
+    fn create_thread(channel: discord.ChannelId, message: discord.MessageId, title: str) -> discord.ChannelId
+        fails { ActionError } {
+        let options = discord.NewThread { name: cut_title(title), auto_archive_duration: .Some(.SevenDay) }
+        match (try bounded.create_thread_from_message(channel, message, options)) {
+            .Ok(thread) => thread.id,
+            .Err(e) => fail action_error(e),
+        }
+    }
+    fn add_thread_member(thread: discord.ChannelId, user: discord.UserId) fails { ActionError } {
+        if (try patient.add_thread_member(thread, user)) is .Err(e) { fail action_error(e) }
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct PostedMessage { id: discord.MessageId }
+
+/// `Client.create_message` sets its own nonce, so this sends the request itself.
+priv fn create_message(client: discord.rest.Client, channel: discord.ChannelId, body: str) -> discord.MessageId
+    needs { discord.rest.Io } fails { ActionError } {
+    let answer = match (try client.request(.Post, "/channels/$channel/messages", body)) {
+        .Ok(json) => json,
+        .Err(e) => fail action_error(e),
+    }
+    let posted = std.json.decode<PostedMessage>(answer) catch {
+        std.json.Bad { .. } => fail .Failed("Discord's answer to a new message has no id"),
+    }
+    posted.id
+}
+
+priv fn action_error(e: discord.Error) -> ActionError {
+    if e.code() == .Some(THREAD_ALREADY_CREATED_CODE) { return .ThreadAlreadyCreated }
+    .Failed("$e")
+}
+
+/// The first 100 characters.
+priv fn cut_title(title: str) -> str {
+    let end: u64 = 0
+    let count: u64 = 0
+    while end < title.len() && count < THREAD_TITLE_MAX {
+        end += std.text.decode_char(title, end).len
+        count += 1
+    }
+    title[0..end].clone()
 }
