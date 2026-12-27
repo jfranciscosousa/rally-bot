@@ -1,0 +1,14 @@
+namespace rally
+
+test "healthcheck accepts only status 200 without bot configuration" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Test, http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_get("/health", 200, "")
+            assert healthcheck() == 0
+        }
+        provide { std.sys.Env.Test, http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_get("/health", 503, "")
+            assert healthcheck() == 1
+        }
+    }
+}

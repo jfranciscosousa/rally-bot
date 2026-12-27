@@ -9,7 +9,11 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         match (std.sys.Env.arg(0), std.sys.Env.arg(1)) {
             (.None, _) => {},
-            (.Some(arg), .None) if arg == "healthcheck" => return healthcheck(),
+            (.Some(arg), .None) if arg == "healthcheck" => {
+                provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                    return healthcheck()
+                }
+            },
             _ => return stop("Usage: rally-bot [healthcheck]"),
         }
         let config = Config.from_env() catch {
@@ -48,10 +52,15 @@ priv fn stop(message: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn healthcheck() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+priv fn healthcheck() -> u8 needs { std.sys.Env, std.sys.Stdio, http.Client } {
     let port = health_port_from_env() catch {
         e => return stop(e.message())
     }
     let request = http.ClientRequest.get("http://127.0.0.1:$port/health")
-    stop("healthcheck is not implemented yet: ${request.url}")
+        .with_timeout(http.ClientTimeout { total_ms: 3_000 })
+    let response = http.Client.execute(request) catch {
+        e => return stop("Health check request failed: $e")
+    }
+    if response.status != 200 { return stop("Health endpoint returned status ${response.status}") }
+    0
 }
