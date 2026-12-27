@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploys one published image digest to the Coolify application and waits for the rollout.
-# The log must never contain the token or an API response body.
+# The log must never contain the token or an API response body. Known refusal messages are safe to print.
 set -euo pipefail
 
 : "${COOLIFY_API_TOKEN:?Add the COOLIFY_API_TOKEN secret to the production environment}"
@@ -34,6 +34,12 @@ request() {
     "$@" "$api$path") || return 1
   [[ $status == 2?? ]] || {
     echo "Coolify returned HTTP $status for $method $path" >&2
+    reason=$(jq --raw-output '.message // empty' "$response" 2>/dev/null) || reason=
+    case $reason in
+      "You are not allowed to access the API." | "API is disabled." | "Missing required permissions: "* | "This API token "*)
+        echo "Reason: $reason" >&2
+        ;;
+    esac
     return 1
   }
 }
