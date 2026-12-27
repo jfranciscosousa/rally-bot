@@ -140,6 +140,12 @@ jobs:
           tags: tag:ci
           hostname: rally-bot-deploy
           ping: coolify
+      # The public Funnel address is not in the Coolify IP allowlist.
+      - name: Use the tailnet address of Coolify
+        run: |
+          host=coolify.fell-mirach.ts.net
+          echo "Before: $(getent ahostsv4 "$host" | awk '{print $1}' | sort -u | xargs)"
+          echo "$(tailscale ip -4 coolify) $host" | sudo tee -a /etc/hosts
       - name: Deploy the published digest with Coolify
         env:
           COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
