@@ -1,10 +1,6 @@
 /// The `/settings` command (`src/commands/settings.rs`).
 namespace rally
 
-/// What Rally needs in the events channel: View Channel, Send Messages, Embed Links, Attach Files,
-/// Create Public Threads, Send Messages in Threads and Manage Threads.
-pub const RALLY_CHANNEL_PERMISSIONS: u64 = 326417566720
-
 /// Configure the events channel, timezone, and reminder.
 @derive(discord.SlashCommand)
 @discord.SlashCommand(name: "settings", permission: .Administrator, guild_only)
@@ -77,7 +73,7 @@ pub fn check_bot_access(ctx: discord.Context, guild_id: discord.GuildId, channel
     // A bot's user ID is its application ID.
     let bot = discord.UserId.new(ctx.interaction()?.application_id.get())
     let member = ctx.api().get_member(guild_id, bot)?
-    let missing = RALLY_CHANNEL_PERMISSIONS & ~permissions_of_member(guild, channel, member, bot)
+    let missing = bot_permissions().bits & ~permissions_of_member(guild, channel, member, bot)
     if missing == 0 { .Full } else { .Missing(missing) }
 }
 
@@ -113,7 +109,7 @@ priv fn permissions_of_member(guild: discord.Guild, channel: discord.Channel, me
 pub fn access_problem_message(channel: discord.ChannelId, access: BotAccess) -> Option<str> {
     match access {
         .Full => .None,
-        .Hidden => .Some("⚠️ Rally cannot see <#$channel>, so the events channel is **not changed**.\nGive Rally these permissions in that channel:\n${permission_list(RALLY_CHANNEL_PERMISSIONS)}\nOpen the channel, choose **Edit Channel → Permissions**, add Rally, then run `/settings` again."),
+        .Hidden => .Some("⚠️ Rally cannot see <#$channel>, so the events channel is **not changed**.\nGive Rally these permissions in that channel:\n${permission_list(bot_permissions().bits)}\nOpen the channel, choose **Edit Channel → Permissions**, add Rally, then run `/settings` again."),
         .Missing(missing) => .Some("⚠️ Rally is missing permissions in <#$channel>, so the events channel is **not changed**.\nMissing:\n${permission_list(missing)}\nOpen the channel, choose **Edit Channel → Permissions**, allow these for Rally, then run `/settings` again."),
     }
 }

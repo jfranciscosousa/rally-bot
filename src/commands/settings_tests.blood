@@ -68,5 +68,5 @@ test "the required permissions are those of the Rust invite link" {
         .ViewChannel, .SendMessages, .EmbedLinks, .AttachFiles, .CreatePublicThreads, .SendMessagesInThreads,
         .ManageThreads,
     ])
-    assert required.bits == RALLY_CHANNEL_PERMISSIONS
+    assert required == bot_permissions()
 }
