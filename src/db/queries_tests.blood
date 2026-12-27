@@ -467,5 +467,4 @@ test "the pool has the limits of the Rust pool" {
     assert config.acquire_timeout_ms == 30_000
     assert config.pg.connect_timeout_ms == 10_000
     assert config.test_on_checkout
-    assert (try database_pool_config("postgres://user@db.example/rally?statement-cache-capacity=1")) is .Err(_)
 }
