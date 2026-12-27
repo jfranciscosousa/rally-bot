@@ -1,0 +1,50 @@
+namespace rally
+
+test "finds an event on legacy posts" {
+    let message = std.json.decode<discord.Message>(r#"{"id":"3","channel_id":"2","author":{"id":"1","username":"bot"},"components":[{"type":1,"components":[{"type":2,"style":3,"custom_id":"rsvp:42:going"}]}]}"#)?
+    assert event_id_from_post(message) == .Some(42)
+}
+
+test "calendar text escapes separators, controls and newlines" {
+    assert calendar_escape_text("Bring dice; \r\nnot cards\\tokens,\0\t") == "Bring dice\\; \\nnot cards\\\\tokens\\,\t"
+}
+
+test "calendar folding preserves UTF-8 and limits line bytes" {
+    let input = "DESCRIPTION:"
+    for _ in 0..60 { input.push("🎲") }
+    let folded = calendar_fold_line(input)
+    for line in folded.split("\r\n") { assert line.len() <= 75 }
+    assert folded.replace("\r\n ", "") == "${input}\r\n"
+}
+
+test "calendar escaping property" {
+    verify.property(seed: 495, trials: 200) { mut t =>
+        let count = t.pick(200)
+        let input = ""
+        let expected = ""
+        for _ in 0..count {
+            match t.pick(5) {
+                0 => { input.push(","); expected.push("\\,") },
+                1 => { input.push(";"); expected.push("\\;") },
+                2 => { input.push("\\"); expected.push("\\\\") },
+                3 => { input.push("\r\n"); expected.push("\\n") },
+                _ => { input.push("🎲"); expected.push("🎲") },
+            }
+        }
+        calendar_escape_text(input) == expected
+    }
+}
+
+test "calendar folding property" {
+    verify.property(seed: 494, trials: 200) { mut t =>
+        let count = t.pick(200)
+        let input = ""
+        for i in 0..count {
+            if i % 2 == 0 { input.push("🎲") } else { input.push("é") }
+        }
+        let folded = calendar_fold_line(input)
+        let valid = true
+        for line in folded.split("\r\n") { if line.len() > 75 { valid = false } }
+        valid && folded.replace("\r\n ", "") == "${input}\r\n"
+    }
+}

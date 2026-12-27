@@ -1,0 +1,61 @@
+namespace rally
+
+/// Escape iCalendar text values, including line breaks and control characters.
+pub fn calendar_escape_text(text: str) -> str {
+    let normalized = text.replace("\r\n", "\n")
+    let out = ""
+    let at: u64 = 0
+    while at < normalized.len() {
+        let ch = std.text.decode_char(normalized, at)
+        let end = at + ch.len
+        if ch.c == 10 || ch.c == 13 {
+            out.push("\\n")
+        } else if ch.c == 92 || ch.c == 59 || ch.c == 44 {
+            out.push("\\")
+            out.push(normalized[at..end])
+        } else if ch.c == 9 || (ch.c >= 32 && (ch.c < 127 || ch.c > 159)) {
+            out.push(normalized[at..end])
+        }
+        at = end
+    }
+    out
+}
+
+/// Fold an iCalendar line at 75 bytes without splitting UTF-8 characters.
+pub fn calendar_fold_line(line: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let bytes: u64 = 0
+    while at < line.len() {
+        let ch = std.text.decode_char(line, at)
+        if bytes + ch.len > 75 {
+            out.push("\r\n ")
+            bytes = 1
+        }
+        out.push(line[at..at + ch.len])
+        bytes += ch.len
+        at += ch.len
+    }
+    out.push("\r\n")
+    out
+}
+
+/// Find an event ID in the buttons of an existing post.
+pub fn event_id_from_post(message: discord.Message) -> Option<i64> {
+    for row in message.components {
+        if row is .ActionRow(components) {
+            for component in components {
+                if component is .Button(button) {
+                    if button.style is .Link | .Premium { continue }
+                    if ComponentId.parse(button.custom_id) is .Some(id) {
+                        match id {
+                            .Rsvp { event, .. } | .Manage { event } | .Calendar { event } => return .Some(event.id),
+                            .Edit { .. } | .Cancel { .. } | .Retry { .. } => {},
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
