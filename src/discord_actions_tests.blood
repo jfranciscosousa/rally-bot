@@ -1,0 +1,172 @@
+namespace rally
+
+/// Shows how a test replaces Discord.
+layer DiscordActions.Stub: DiscordActions {
+    fn post_message(_channel: discord.ChannelId, _message: discord.MessageOptions, _nonce: Option<str>)
+        -> discord.MessageId fails { ActionError } {
+        discord.MessageId.new(9)
+    }
+    fn edit_event_message(_channel: discord.ChannelId, _message: discord.MessageId, _edit: discord.MessageEdit)
+        fails { ActionError } {}
+    fn archive_thread(_thread: discord.ChannelId) fails { ActionError } {}
+    fn create_thread(_channel: discord.ChannelId, _message: discord.MessageId, _title: str)
+        -> discord.ChannelId fails { ActionError } {
+        fail .ThreadAlreadyCreated
+    }
+    fn add_thread_member(_thread: discord.ChannelId, _user: discord.UserId) fails { ActionError } {}
+}
+
+test "a layer can stand in for Discord" {
+    provide { DiscordActions.Stub } {
+        let channel = discord.ChannelId.new(2)
+        let id = DiscordActions.post_message(channel, .{ content: "hi" }, .Some("rsvp:1"))?
+        assert id.get() == 9
+        assert (try DiscordActions.create_thread(channel, id, "t")) is .Err(.ThreadAlreadyCreated)
+    }
+}
+
+/// The method, path and body of each request, in order.
+fn requests(api: discord.rest.FakeApi) -> Vec<str> {
+    ["${r.route} ${r.body}" for r in api.sent()]
+}
+
+test "the live layer sends the expected Discord requests" {
+    provide { std.sys.Host } {
+        provide { discord.Live } {
+            let api = discord.rest.FakeApi.new()
+            defer discord.rest.FakeApi.close(move api)
+            let patient = api.client()?
+            let bounded = api.client(bounded_rest_config()) catch {
+                e => {
+                    discord.rest.Client.close(move patient)
+                    fail e
+                },
+            }
+            api.reply("POST /channels/2/messages/4/threads", .Json(r#"{"id":"4","type":11}"#))
+            api.reply("PATCH /channels/5", .Json(r#"{"id":"5","type":11}"#))
+            provide { DiscordActions.Live(move patient, move bounded) } {
+                let channel = discord.ChannelId.new(2)
+                let thread = discord.ChannelId.new(5)
+                let first = DiscordActions.post_message(channel, .{
+                    content: "Thread about event @everyone",
+                    allowed_mentions: .Some(discord.AllowedMentions.none()),
+                }, .Some("topic:7"))?
+                assert first.get() == 1001
+                let _ = DiscordActions.post_message(thread, .{
+                    content: "<@10>",
+                    allowed_mentions: .Some(discord.AllowedMentions {
+                        parse: [], users: [discord.UserId.new(10)], replied_user: false,
+                    }),
+                }, .None)?
+                // Without a setting, nothing pings.
+                let _ = DiscordActions.post_message(thread, .{ content: "hi" }, .Some("rsvp:7"))?
+                DiscordActions.edit_event_message(thread, first, .{ content: .Some("") })?
+                DiscordActions.archive_thread(thread)?
+                let long = ""
+                for _ in 0..101 { long.push("é") }
+                assert DiscordActions.create_thread(channel, discord.MessageId.new(4), long)?.get() == 4
+                DiscordActions.add_thread_member(thread, discord.UserId.new(3))?
+
+                let name = ""
+                for _ in 0..100 { name.push("é") }
+                assert requests(api) == [
+                    r#"POST /channels/2/messages {"content":"Thread about event @everyone","allowed_mentions":{"parse":[],"replied_user":false},"nonce":"topic:7","enforce_nonce":true}"#,
+                    r#"POST /channels/5/messages {"content":"<@10>","allowed_mentions":{"parse":[],"users":["10"],"replied_user":false}}"#,
+                    r#"POST /channels/5/messages {"content":"hi","allowed_mentions":{"parse":[],"replied_user":false},"nonce":"rsvp:7","enforce_nonce":true}"#,
+                    r#"PATCH /channels/5/messages/1001 {"content":"","allowed_mentions":{"parse":[],"replied_user":false}}"#,
+                    r#"PATCH /channels/5 {"archived":true}"#,
+                    "POST /channels/2/messages/4/threads {\"name\":\"$name\",\"auto_archive_duration\":10080}",
+                    "PUT /channels/5/thread-members/3 ",
+                ]
+            }
+        }
+    }
+}
+
+test "the live layer reports Discord's refusals" {
+    provide { std.sys.Host } {
+        provide { discord.Live } {
+            let api = discord.rest.FakeApi.new()
+            defer discord.rest.FakeApi.close(move api)
+            let patient = api.client()?
+            let bounded = api.client(bounded_rest_config()) catch {
+                e => {
+                    discord.rest.Client.close(move patient)
+                    fail e
+                },
+            }
+            api.reply("POST /channels/2/messages/4/threads", .Status {
+                status: 400,
+                json: r#"{"code":160004,"message":"A thread has already been created for this message"}"#,
+            })
+            api.reply("PATCH /channels/5", .Status { status: 403, json: r#"{"code":50013,"message":"Missing Permissions"}"# })
+            api.reply("POST /channels/2/messages", .TooManyRequests { retry_after_ms: 30_000, global: false })
+            provide { DiscordActions.Live(move patient, move bounded) } {
+                let channel = discord.ChannelId.new(2)
+                let created = try DiscordActions.create_thread(channel, discord.MessageId.new(4), "t")
+                assert created is .Err(.ThreadAlreadyCreated)
+                let archived = try DiscordActions.archive_thread(discord.ChannelId.new(5))
+                assert archived is .Err(.Failed(_))
+                // A long rate limit must not keep a row lock: a bounded request fails at once.
+                let start = std.sys.Clock.now()
+                let limited = try DiscordActions.post_message(channel, .{ content: "a" }, .Some("topic:1"))
+                assert limited is .Err(.Failed(_))
+                assert std.sys.Clock.now() - start < 2_000_000_000
+            }
+        }
+    }
+}
+
+test "a real request without an answer is cancelled and does not block the other jobs" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        // It accepts connections in its backlog and never answers.
+        let server: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let port = std.sys.Net.local_port(server)?
+        let config = discord.rest.Config { api_url: "http://127.0.0.1:$port/api/v10" }
+        let token = std.Redacted.new("MQ.fake.token")
+        provide {
+            sql.pg.Open(single_connection(db)?),
+            std.tasks.PoolTasks,
+            http.DnsLookup,
+            http.Client.Reactor(discord.rest.proxy_config()),
+            discord.store.Memory,
+            discord.Observer.Quiet,
+        } {
+            let patient = discord.rest.Client.new(token, config)?
+            let limits = discord.rest.Config { api_url: config.api_url.clone(), ..bounded_rest_config() }
+            let bounded = discord.rest.Client.new(token, limits) catch {
+                e => {
+                    discord.rest.Client.close(move patient)
+                    fail e
+                },
+            }
+            provide { DiscordActions.Live(move patient, move bounded) } {
+                // Without the limit of `run_once`, this request would wait for 60 seconds.
+                let silent = posted(at(30), 6, .Some(7), .None)?
+                let due = posted(at(-90), 8, .None, .None)?
+                let start = std.sys.Clock.now()
+                assert fails_tick(at(-100))
+                let took = elapsed_ms(start)
+                assert took >= 10_000 && took < 20_000
+                assert reload(silent)?.thread_controls_message_id is .None
+                assert reload(due)?.thread_id is .None
+
+                // The client may repeat an edit or a thread creation. The limit stops that too.
+                let start = std.sys.Clock.now()
+                let refreshed: Option<()> = try refresh_event_posts(silent.id)
+                assert refreshed is .None
+                assert elapsed_ms(start) < 7_000
+
+                Event.record_thread_attempt(due.id, .Some(discord.MessageId.new(80)), .None)?
+                let start = std.sys.Clock.now()
+                let created: Option<()> = try setup_thread(due.id)
+                assert created is .None
+                let took = elapsed_ms(start)
+                assert took >= 5_000 && took < 7_000
+            }
+        }
+        db.destroy()?
+    }
+}

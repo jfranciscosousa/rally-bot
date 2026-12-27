@@ -1,0 +1,173 @@
+/// The `/settings` command.
+namespace rally
+
+/// Configure the events channel, timezone, and reminder.
+@derive(discord.SlashCommand)
+@discord.SlashCommand(name: "settings", permission: .Administrator, guild_only)
+pub struct SettingsCommand {
+    /// Text channel for new events
+    @discord.SlashCommand(channels: "GuildText")
+    pub channel: Option<discord.ChannelId>,
+    /// Default IANA timezone
+    @discord.SlashCommand(autocomplete)
+    pub timezone: Option<str>,
+    /// Default reminder before the event
+    pub reminder: Option<ReminderChoice>,
+}
+
+/// Every reply is ephemeral. Discord only hides the command from others, and admins of a server
+/// can change that, so this checks Administrator itself.
+pub fn SettingsCommand.run(c: SettingsCommand, ctx: discord.Context) needs { discord.Io, sql.Db, std.sys.Fs, Timezones } fails { discord.Error, sql.Error, DbError, ZoneError } {
+    let is_admin = if ctx.interaction()?.member is .Some(member) && member.permissions is .Some(permissions) {
+        permissions.contains(.Administrator)
+    } else {
+        false
+    }
+    if !is_admin {
+        ctx.reply("Only admins can change settings.", ephemeral: true)?
+        return
+    }
+
+    let patch = build_settings_patch(c.channel, c.timezone, c.reminder) catch {
+        BadTimezone { message } => {
+            ctx.reply(message, ephemeral: true)?
+            return
+        }
+    }
+
+    let guild = ctx.guild_id()?
+    if c.channel is .Some(channel) {
+        let access = check_bot_access(ctx, guild, channel)?
+        if access_problem_message(channel, access) is .Some(message) {
+            ctx.reply(message, ephemeral: true)?
+            return
+        }
+    }
+    let current = if c.channel is .None && c.timezone is .None && c.reminder is .None {
+        GuildSettings.get_or_create(guild)?
+    } else {
+        GuildSettings.upsert(guild, patch)?
+    }
+    ctx.reply(format_settings(current), ephemeral: true)?
+}
+
+/// What Rally can do in a channel.
+@derive(Copy, Eq, Show)
+pub enum BotAccess {
+    Full,
+    /// Rally cannot see the channel, so its other permissions are unknown.
+    Hidden,
+    /// The bits of the missing permissions.
+    Missing(u64),
+}
+
+/// Checks Rally's own permissions in the channel with three requests.
+pub fn check_bot_access(ctx: discord.Context, guild_id: discord.GuildId, channel_id: discord.ChannelId) -> BotAccess needs { discord.Io } fails { discord.Error } {
+    let channel = match (try ctx.api().get_channel(channel_id)) {
+        .Ok(channel) => channel,
+        .Err(.Api(e)) if e.code == 50001 || e.code == 10003 => return .Hidden,
+        .Err(e) => fail e,
+    }
+    if channel.guild_id is .None { fail discord.Error.Missing("selected channel is not a server channel") }
+    let guild = ctx.api().get_guild(guild_id)?
+    // A bot's user ID is its application ID.
+    let bot = discord.UserId.new(ctx.interaction()?.application_id.get())
+    let member = ctx.api().get_member(guild_id, bot)?
+    let missing = bot_permissions().bits & ~permissions_of_member(guild, channel, member, bot)
+    if missing == 0 { .Full } else { .Missing(missing) }
+}
+
+/// Keep permissions that depend on others, so the warning lists only permissions not granted.
+priv fn permissions_of_member(guild: discord.Guild, channel: discord.Channel, member: discord.Member, user: discord.UserId) -> u64 {
+    if user == guild.owner_id { return std.u64.MAX }
+    let everyone = guild.id.everyone()
+    let bits: u64 = 0
+    for role in guild.roles {
+        if role.id == everyone || member.roles.contains(role.id) { bits |= role.permissions.bits }
+    }
+    if (discord.Permissions { bits }).contains(.Administrator) { return std.u64.MAX }
+    let allow: u64 = 0
+    let deny: u64 = 0
+    for o in channel.permission_overwrites {
+        if o.who is .Role(id) && id == everyone { bits = (bits & ~o.deny.bits) | o.allow.bits }
+    }
+    for o in channel.permission_overwrites {
+        if o.who is .Role(id) && id != everyone && member.roles.contains(id) {
+            allow |= o.allow.bits
+            deny |= o.deny.bits
+        }
+    }
+    bits = (bits & ~deny) | allow
+    for o in channel.permission_overwrites {
+        if o.who is .Member(id) && id == user { bits = (bits & ~o.deny.bits) | o.allow.bits }
+    }
+    bits
+}
+
+/// The message for the user, or `.None` when Rally has full access.
+pub fn access_problem_message(channel: discord.ChannelId, access: BotAccess) -> Option<str> {
+    match access {
+        .Full => .None,
+        .Hidden => .Some("⚠️ Rally cannot see <#$channel>, so the events channel is **not changed**.\nGive Rally these permissions in that channel:\n${permission_list(bot_permissions().bits)}\nOpen the channel, choose **Edit Channel → Permissions**, add Rally, then run `/settings` again."),
+        .Missing(missing) => .Some("⚠️ Rally is missing permissions in <#$channel>, so the events channel is **not changed**.\nMissing:\n${permission_list(missing)}\nOpen the channel, choose **Edit Channel → Permissions**, allow these for Rally, then run `/settings` again."),
+    }
+}
+
+/// The Discord names for the required permissions in `bits`, in bit order.
+pub fn permission_list(bits: u64) -> str {
+    let known: Vec<(discord.Permission, str)> = [
+        (.ViewChannel, "View Channel"),
+        (.SendMessages, "Send Messages"),
+        (.EmbedLinks, "Embed Links"),
+        (.AttachFiles, "Attach Files"),
+        (.ManageThreads, "Manage Threads"),
+        (.CreatePublicThreads, "Create Public Threads"),
+        (.SendMessagesInThreads, "Send Messages in Threads"),
+    ]
+    std.text.join(["• ${entry.1}" for entry in known if bits & (1 << entry.0.bit()) != 0], "\n")
+}
+
+/// The timezone option is not a timezone. `message` is for the user.
+@derive(Eq, Show)
+pub struct BadTimezone { pub message: str }
+
+/// Builds a patch from the command options.
+pub fn build_settings_patch(channel: Option<discord.ChannelId>, timezone: Option<str>, reminder: Option<ReminderChoice>) -> SettingsPatch needs { std.sys.Fs, Timezones } fails { BadTimezone } {
+    let default_tz: Option<Zone> = if timezone is .Some(name) { .Some(known_zone(name)?) } else { .None }
+    let default_reminder_minutes: Option<Option<i32>> = if reminder is .Some(choice) { .Some(choice.minutes()) } else { .None }
+    SettingsPatch { events_channel_id: channel, default_tz, default_reminder_minutes }
+}
+
+/// Only listed names are loaded, so that the text of a user is never used as a file path.
+priv fn known_zone(name: str) -> Zone needs { std.sys.Fs, Timezones } fails { BadTimezone } {
+    let bad = BadTimezone { message: "Unknown timezone: ${first_characters(name, 100)}" }
+    if !Timezones.contains(name) { fail bad }
+    Zone.load(name) catch { ZoneError.Unknown(_) => fail bad }
+}
+
+priv fn first_characters(text: str, count: u64) -> str {
+    let end: u64 = 0
+    let seen: u64 = 0
+    while end < text.len() && seen < count {
+        end += std.text.decode_char(text, end).len
+        seen += 1
+    }
+    text[0..end].clone()
+}
+
+priv fn reminder_label(minutes: Option<i32>) -> str {
+    let .Some(value) = minutes else { return "none" }
+    match value {
+        15 => "15m",
+        30 => "30m",
+        60 => "1h",
+        120 => "2h",
+        1440 => "1d",
+        other => "${other}m",
+    }
+}
+
+pub fn format_settings(s: GuildSettings) -> str {
+    let channel = if s.events_channel_id is .Some(id) { "<#$id>" } else { "not set" }
+    "**Settings**\nEvents channel: $channel\nTimezone: ${s.default_tz.name}\nReminder: ${reminder_label(s.default_reminder_minutes)}"
+}

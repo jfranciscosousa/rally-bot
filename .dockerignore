@@ -1,4 +1,6 @@
-target/
-.git/
-.env
-.postgres
+# Allow only what the Dockerfile copies.
+*
+!package.blood
+!package.lock
+!src
+src/**/*_tests.blood

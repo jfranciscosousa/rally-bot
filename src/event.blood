@@ -1,0 +1,73 @@
+/// Domain types for events.
+namespace rally
+
+/// The Postgres enum `event_status`.
+@derive(Copy, Eq, Show)
+pub enum EventStatus { Scheduled, Ended, Cancelled }
+
+/// The label in Postgres.
+pub fn EventStatus.label(s: EventStatus) -> str {
+    match s { .Scheduled => "scheduled", .Ended => "ended", .Cancelled => "cancelled" }
+}
+
+pub fn EventStatus.from_label(label: str) -> Option<EventStatus> {
+    match label {
+        "scheduled" => .Some(.Scheduled),
+        "ended" => .Some(.Ended),
+        "cancelled" => .Some(.Cancelled),
+        _ => .None,
+    }
+}
+
+/// A full row of `events`, without `thread_starter_message_id`, which only the thread claim reads.
+/// Threads are channels, so `thread_id` is a `ChannelId`.
+pub struct Event {
+    pub id: i64,
+    pub guild_id: discord.GuildId,
+    pub channel_id: discord.ChannelId,
+    pub message_id: Option<discord.MessageId>,
+    pub thread_id: Option<discord.ChannelId>,
+    pub thread_controls_message_id: Option<discord.MessageId>,
+    pub creator_id: discord.UserId,
+    pub title: str,
+    pub description: Option<str>,
+    pub location: Option<str>,
+    pub starts_at: std.time.Timestamp,
+    pub duration_minutes: Option<i32>,
+    pub tz: Zone,
+    pub reminder_minutes: Option<i32>,
+    pub status: EventStatus,
+    pub reminded_at: Option<std.time.Timestamp>,
+    pub archived_at: Option<std.time.Timestamp>,
+    pub created_at: std.time.Timestamp,
+    pub updated_at: std.time.Timestamp,
+}
+
+/// The fields that a person can edit.
+pub struct EventDetails {
+    pub title: str,
+    pub description: Option<str>,
+    pub location: Option<str>,
+    pub starts_at: std.time.Timestamp,
+    pub duration_minutes: Option<i32>,
+}
+
+pub struct NewEvent {
+    pub guild_id: discord.GuildId,
+    pub channel_id: discord.ChannelId,
+    pub creator_id: discord.UserId,
+    pub details: EventDetails,
+    pub tz: Zone,
+    pub reminder_minutes: Option<i32>,
+}
+
+pub struct UpcomingEvent {
+    pub event: Event,
+    pub going_count: i64,
+}
+
+pub struct DueReminder {
+    pub event: Event,
+    /// More than an hour late: mark it, but don't post it.
+    pub skip_late: bool,
+}

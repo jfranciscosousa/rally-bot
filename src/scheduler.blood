@@ -1,0 +1,364 @@
+/// Reminders and event jobs. The jobs come from event columns. Each job claims
+/// rows, so it runs only once.
+///
+/// The functions that hold a row lock during a Discord request use one pool connection for the
+/// transaction. Inside it, every query must run under `sql.InTx`, so that no second connection is
+/// taken while one is held.
+namespace rally
+
+priv const BATCH_LIMIT: i64 = 25
+priv const MAX_MENTIONS_PER_MESSAGE: u64 = 90
+priv const MAX_CONTENT_BYTES: u64 = 1900
+/// How long a row lock may be held across a Discord request.
+priv const LOCKED_REQUEST_SECONDS: i64 = 5
+priv const POLL_SECONDS: i64 = 30
+
+/// At least one job or event of a tick failed. `message` is the first failure.
+@derive(Eq, Show)
+pub struct SchedulerFailed { pub message: str }
+
+/// Why a locked request failed, kept until the transaction has committed.
+priv enum RequestFailure { Refused(ActionError), TimedOut }
+
+priv fn RequestFailure.raise(f: RequestFailure) fails { ActionError, std.tasks.Timeout } {
+    match f {
+        .Refused(e) => fail e.clone(),
+        .TimedOut => fail std.tasks.Timeout {},
+    }
+}
+
+/// Polls until `stop` is cancelled. The first tick is at once. A tick that takes longer than
+/// `period` is followed by one tick at once, and the other missed ticks are skipped. A stop lets
+/// the current tick finish.
+pub fn run_scheduler(stop: std.tasks.CancelToken, period: std.time.Duration = std.time.seconds(POLL_SECONDS))
+    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Fs, std.Log, std.tasks.Tasks } {
+    let every = std.num.max(period.ns, 1).to_u64()
+    let due = std.sys.Clock.now()
+    while !stop.is_cancelled() {
+        run_once(std.sys.Clock.wall()) catch {
+            SchedulerFailed { message } => std.Log.error("Scheduler tick failed: $message"),
+        }
+        let now = std.sys.Clock.now()
+        due = next_tick(due, now, every)
+        if stop.wait_timeout(due.saturating_sub(now)) { break }
+    }
+}
+
+/// When the tick after the one of `due` starts. If that time has passed, it is the latest missed
+/// tick, so only one tick runs late.
+priv fn next_tick(due: u64, now: u64, period: u64) -> u64 {
+    let next = due + period
+    if next >= now { return next }
+    next + (now - next) / period * period
+}
+
+@derive(Copy)
+priv enum Job { ThreadRetry, Reminders, Endings, Archives, ThreadPosts }
+
+priv fn Job.name(job: Job) -> str {
+    match job {
+        .ThreadRetry => "thread retry",
+        .Reminders => "reminders",
+        .Endings => "endings",
+        .Archives => "archives",
+        .ThreadPosts => "thread event posts",
+    }
+}
+
+/// One unit of work that can fail without stopping the others.
+priv enum Work {
+    Claim(Job),
+    SetUpThread(i64),
+    Remind(Event),
+    End(i64),
+    Archive(i64, discord.ChannelId),
+    PostInThread(i64),
+}
+
+priv fn Work.describe(work: Work) -> str {
+    match work {
+        .Claim(job) => "scheduler job failed: ${job.name()}",
+        .SetUpThread(id) => "Could not set up the event thread: event $id",
+        .Remind(event) => "reminder failed: event ${event.id}",
+        .End(id) => "ending update failed: event $id",
+        .Archive(id, _) => "archive failed: event $id",
+        .PostInThread(id) => "Could not post the event in its thread: event $id",
+    }
+}
+
+/// Runs the five jobs in order, with the same timestamp for the whole tick.
+pub fn run_once(now: std.time.Timestamp)
+    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Fs, std.Log, std.tasks.Tasks } fails { SchedulerFailed } {
+    let jobs: Vec<Job> = [.ThreadRetry, .Reminders, .Endings, .Archives, .ThreadPosts]
+    let first: Option<str> = .None
+    for job in move jobs {
+        let claimed: Vec<Work> = []
+        let claim = Work.Claim(job)
+        if attempt(claim, now, mut claimed) is .Some(error) { note(mut first, claim.describe(), error) }
+        for work in claimed {
+            let none: Vec<Work> = []
+            if attempt(work, now, mut none) is .Some(error) { note(mut first, work.describe(), error) }
+        }
+    }
+    if first is .Some(message) { fail SchedulerFailed { message: message.clone() } }
+}
+
+priv fn note(mut first: Option<str>, what: str, error: str) needs { std.Log } {
+    let message = "$what: $error"
+    std.Log.error(message)
+    if first is .None { first = .Some(message) }
+}
+
+/// Does `work`, and returns the text of its failure. A `Claim` adds its work to `claimed`.
+priv fn attempt(work: Work, now: std.time.Timestamp, mut claimed: Vec<Work>) -> Option<str>
+    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Fs, std.Log, std.tasks.Tasks } {
+    try {
+        match work {
+            .Claim(job) => claim_job(job, now, mut claimed)?,
+            .SetUpThread(id) => setup_thread(id)?,
+            .Remind(event) => send_reminder(event)?,
+            .End(id) => refresh_event_posts(id)?,
+            .Archive(_, thread) => DiscordActions.archive_thread(thread)?,
+            .PostInThread(id) => post_thread_event(id)?,
+        }
+        Option<str>.None
+    } catch {
+        sql.Error.Connection => .Some("database connection failed"),
+        sql.Error.Busy => .Some("database is busy"),
+        sql.Error.Timeout => .Some("database timed out"),
+        sql.Error.UniqueViolation => .Some("database unique violation"),
+        sql.Error.ForeignKeyViolation => .Some("database foreign key violation"),
+        sql.Error.Constraint => .Some("database constraint violation"),
+        sql.Error.Syntax { at } => .Some("SQL syntax error at $at"),
+        sql.Error.NotFound => .Some("database row not found"),
+        sql.Error.Decode => .Some("database value could not be read"),
+        sql.Error.Transaction => .Some("database transaction failed"),
+        sql.Error.MigrationMismatch { version } => .Some("migration $version does not match"),
+        sql.Error.Usage => .Some("database call was used wrongly"),
+        sql.Error.Internal => .Some("internal database error"),
+        DbError.InvalidSnowflake(id) => .Some("Discord ID $id does not fit in Postgres"),
+        DbError.InvalidStoredSnowflake(id) => .Some("stored Discord ID $id is not positive"),
+        ZoneError.Unknown(_) => .Some("unknown timezone"),
+        ActionError.ThreadAlreadyCreated => .Some("the thread already exists"),
+        ActionError.Failed(reason) => .Some(reason.clone()),
+        std.tasks.Timeout {} => .Some("Discord did not answer in time"),
+    }
+}
+
+priv fn claim_job(job: Job, now: std.time.Timestamp, mut claimed: Vec<Work>)
+    needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    match job {
+        .ThreadRetry => for id in Event.list_missing_threads(BATCH_LIMIT)? { claimed.push(.SetUpThread(id)) },
+        .Reminders => for due in Event.claim_due_reminders(now, BATCH_LIMIT)? {
+            if !due.skip_late { claimed.push(.Remind(due.event.clone())) }
+        },
+        .Endings => for event in Event.claim_due_endings(now, BATCH_LIMIT)? { claimed.push(.End(event.id)) },
+        .Archives => for event in Event.claim_due_archives(now, BATCH_LIMIT)? {
+            if event.thread_id is .Some(thread) { claimed.push(.Archive(event.id, thread)) }
+        },
+        .ThreadPosts => for id in Event.list_missing_thread_controls(now, BATCH_LIMIT)? {
+            claimed.push(.PostInThread(id))
+        },
+    }
+}
+
+/// Posts the event and its buttons in its thread, if that is still missing. A repeat of a post
+/// that Discord got has the same nonce.
+pub fn post_thread_event(event_id: i64)
+    needs { sql.Db, DiscordActions, std.sys.Fs, std.tasks.Tasks }
+    fails { sql.Error, DbError, ZoneError, ActionError, std.tasks.Timeout } {
+    let failure: Option<RequestFailure> = sql.tx(|mut tx: sql.Tx| -> Option<RequestFailure> {
+        provide { sql.InTx(tx.id()) } { post_locked(event_id)? }
+    })?
+    if failure is .Some(f) { f.raise()? }
+}
+
+priv fn post_locked(event_id: i64) -> Option<RequestFailure>
+    needs { sql.Db, DiscordActions, std.sys.Fs, std.tasks.Tasks } fails { sql.Error, DbError, ZoneError } {
+    let .Some(event) = Event.claim_thread_event_post(event_id)? else { return .None }
+    let .Some(thread) = event.thread_id else { return .None }
+    let rsvps = Rsvp.list(event_id)?
+    let message = event_post(event, rsvps.view_of())
+    let posted: Option<discord.MessageId> = .None
+    let failure: Option<RequestFailure> = .None
+    try {
+        let id = with_timeout(std.time.seconds(LOCKED_REQUEST_SECONDS)) {
+            DiscordActions.post_message(thread, message, .Some("rsvp:$event_id"))?
+        }
+        posted = .Some(id)
+    } catch {
+        ActionError.ThreadAlreadyCreated => { failure = .Some(.Refused(.ThreadAlreadyCreated)) },
+        ActionError.Failed(reason) => { failure = .Some(.Refused(.Failed(reason.clone()))) },
+        std.tasks.Timeout {} => { failure = .Some(.TimedOut) },
+    }
+    Event.record_thread_controls_attempt(event_id, posted)?
+    failure
+}
+
+priv fn time_left(deadline: u64) -> std.time.Duration needs { std.sys.Clock } {
+    std.time.nanos(deadline.saturating_sub(std.sys.Clock.now()))
+}
+
+/// A new thread, and who to add to it.
+@derive(Copy)
+priv struct CreatedThread { thread: discord.ChannelId, creator: discord.UserId }
+
+priv enum ThreadAttempt { Skipped, Created(CreatedThread), Failed(RequestFailure) }
+
+/// Creates the missing thread of an event, then adds the creator and the Going and Maybe users.
+pub fn setup_thread(event_id: i64)
+    needs { sql.Db, DiscordActions, std.sys.Clock, std.Log, std.tasks.Tasks }
+    fails { sql.Error, DbError, ActionError, std.tasks.Timeout } {
+    let outcome: ThreadAttempt = sql.tx(|mut tx: sql.Tx| -> ThreadAttempt {
+        provide { sql.InTx(tx.id()) } { create_locked(event_id)? }
+    })?
+    match move outcome {
+        .Skipped => {},
+        .Failed(f) => f.raise()?,
+        .Created(created) => add_members(event_id, created),
+    }
+}
+
+priv fn create_locked(event_id: i64) -> ThreadAttempt
+    needs { sql.Db, DiscordActions, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, DbError } {
+    let .Some(setup) = Event.claim_missing_thread(event_id)? else { return .Skipped }
+    let starter = setup.starter_id
+    let thread: Option<discord.ChannelId> = .None
+    let failure: Option<RequestFailure> = .None
+    // The two requests share one limit.
+    let deadline = std.sys.Clock.now() + LOCKED_REQUEST_SECONDS.to_u64() * 1_000_000_000
+    try {
+        if starter is .None {
+            let post = discord.MessageOptions {
+                content: "Thread about event ${setup.title}",
+                allowed_mentions: .Some(discord.AllowedMentions.none()),
+            }
+            let id = with_timeout(time_left(deadline)) {
+                DiscordActions.post_message(setup.channel_id, post, .Some("topic:$event_id"))?
+            }
+            starter = .Some(id)
+        }
+        if starter is .Some(message) {
+            let id = with_timeout(time_left(deadline)) {
+                DiscordActions.create_thread(setup.channel_id, message, setup.title)?
+            }
+            thread = .Some(id)
+        }
+    } catch {
+        // Discord uses the starter message ID as the thread ID.
+        ActionError.ThreadAlreadyCreated => {
+            if starter is .Some(id) { thread = .Some(discord.ChannelId.new(id.get())) }
+        },
+        ActionError.Failed(reason) => { failure = .Some(.Refused(.Failed(reason.clone()))) },
+        std.tasks.Timeout {} => { failure = .Some(.TimedOut) },
+    }
+    // Keep the starter even if thread creation fails, so the retry uses the same post.
+    Event.record_thread_attempt(event_id, starter, thread)?
+    if failure is .Some(f) { return .Failed(f.clone()) }
+    let .Some(id) = thread else { return .Skipped }
+    .Created(CreatedThread { thread: id, creator: setup.creator_id })
+}
+
+/// Runs after the commit, without a transaction.
+priv fn add_members(event_id: i64, created: CreatedThread) needs { sql.Db, DiscordActions, std.Log } {
+    let members: Vec<discord.UserId> = [created.creator]
+    try {
+        for rsvp in Rsvp.list(event_id)? {
+            if is_attending(rsvp) && !members.contains(rsvp.user_id) { members.push(rsvp.user_id) }
+        }
+    } catch {
+        DbError.InvalidSnowflake(id) => std.Log.warn("Could not list RSVPs for event $event_id: invalid Discord ID $id"),
+        DbError.InvalidStoredSnowflake(id) => std.Log.warn("Could not list RSVPs for event $event_id: invalid stored Discord ID $id"),
+        e => std.Log.warn("Could not list RSVPs for event $event_id: $e"),
+    }
+    for user in members {
+        DiscordActions.add_thread_member(created.thread, user) catch {
+            e => std.Log.warn("Could not add the user to the thread: event $event_id, user $user: $e"),
+        }
+    }
+}
+
+priv fn is_attending(rsvp: Rsvp) -> bool { rsvp.status == .Going || rsvp.status == .Maybe }
+
+priv fn send_reminder(event: Event)
+    needs { sql.Db, DiscordActions } fails { sql.Error, DbError, ActionError } {
+    let .Some(thread) = event.thread_id else { return }
+    let users: Vec<discord.UserId> = []
+    for rsvp in Rsvp.list(event.id)? {
+        if is_attending(rsvp) { users.push(rsvp.user_id) }
+    }
+    let header = "\u{23f0} **${event.title}** starts <t:${event_unix_seconds(event.starts_at)}:F>"
+    for part in split_reminder(header, users.view_of()) {
+        let _ = DiscordActions.post_message(thread, discord.MessageOptions {
+            content: part.content.clone(),
+            allowed_mentions: .Some(discord.AllowedMentions { parse: [], users: part.users.clone(), replied_user: false }),
+        }, .None)?
+    }
+}
+
+priv struct ReminderPart { content: str, users: Vec<discord.UserId> }
+
+/// Splits a reminder into messages. The first message has the header. Each message has at most 90
+/// mentions and at most 1,900 bytes, and lists exactly the users it mentions.
+priv fn split_reminder(header: str, users: [discord.UserId]) -> Vec<ReminderPart> {
+    let parts: Vec<ReminderPart> = []
+    let content = header.clone()
+    let batch: Vec<discord.UserId> = []
+    for user in users {
+        let mention = "<@$user>"
+        let separator = if batch.is_empty() { "\n" } else { " " }
+        if batch.len() >= MAX_MENTIONS_PER_MESSAGE
+            || content.len() + separator.len() + mention.len() > MAX_CONTENT_BYTES {
+            parts.push(ReminderPart { content: content.clone(), users: batch.clone() })
+            content = mention.clone()
+            batch.clear()
+        } else {
+            content.push(separator)
+            content.push(mention)
+        }
+        batch.push(user)
+    }
+    parts.push(ReminderPart { content, users: batch })
+    parts
+}
+
+/// Edits the event post and the controls in its thread to the current state.
+pub fn refresh_event_posts(event_id: i64)
+    needs { sql.Db, DiscordActions, std.sys.Fs, std.tasks.Tasks }
+    fails { sql.Error, DbError, ZoneError, ActionError, std.tasks.Timeout } {
+    // The lock serializes updates, so both posts get the latest RSVP counts and event status.
+    sql.tx(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } { refresh_locked(event_id)? }
+    })?
+}
+
+priv fn refresh_locked(event_id: i64)
+    needs { sql.Db, DiscordActions, std.sys.Fs, std.tasks.Tasks }
+    fails { sql.Error, DbError, ZoneError, ActionError, std.tasks.Timeout } {
+    let .Some(event) = Event.lock_event_posts(event_id)? else { return }
+    let .Some(message) = event.message_id else { return }
+    let rsvps = Rsvp.list(event_id)?
+    let edit = event_edit(event, rsvps.view_of())
+    // Clear the label on older posts that had buttons but no embed.
+    let cleared = edit.clone()
+    cleared.content = .Some("")
+    let channel = event.channel_id
+    let controls: Option<(discord.ChannelId, discord.MessageId)> = match (event.thread_id, event.thread_controls_message_id) {
+        (.Some(thread), .Some(id)) => .Some((thread, id)),
+        _ => .None,
+    }
+    // Each arm returns a `Result`, so a failed edit does not cancel the other one.
+    let (parent, thread) = with_timeout(std.time.seconds(LOCKED_REQUEST_SECONDS)) {
+        all {
+            try DiscordActions.edit_event_message(channel, message, edit),
+            try edit_controls(controls, cleared),
+        }
+    }
+    parent?
+    thread?
+}
+
+priv fn edit_controls(controls: Option<(discord.ChannelId, discord.MessageId)>, edit: discord.MessageEdit)
+    needs { DiscordActions } fails { ActionError } {
+    if controls is .Some((thread, id)) { DiscordActions.edit_event_message(thread, id, edit)? }
+}

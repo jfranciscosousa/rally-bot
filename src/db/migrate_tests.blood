@@ -1,0 +1,157 @@
+namespace rally
+
+test "migration versions, names, and bytes match the pinned checksums" {
+    provide { std.sys.Host } {
+        let expected = std.sys.Fs.read_text("scripts/fixtures/migration-checksums.txt")?.lines()
+        let actual = ["${m.version}|${m.name}|${sql.Migration.checksum(m.up)}" for m in migrations()]
+        assert actual == expected
+    }
+}
+
+/// Creates a database with existing data and a completed SQLx migration history.
+fn sqlx_database() needs { sql.Db } fails { sql.Error } {
+    for migration in migrations() { sql.exec_script(migration.up)? }
+    sql.exec_script("""
+        CREATE TABLE _sqlx_migrations (
+          version BIGINT PRIMARY KEY,
+          description TEXT NOT NULL,
+          installed_on TIMESTAMPTZ NOT NULL DEFAULT now(),
+          success BOOLEAN NOT NULL,
+          checksum BYTEA NOT NULL,
+          execution_time BIGINT NOT NULL
+        );
+        INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+        VALUES (1, 'init', true, '\x01', 1), (2, 'thread controls', true, '\x02', 1),
+               (3, 'thread starter', true, '\x03', 1);
+        INSERT INTO guild_settings (guild_id, events_channel_id) VALUES (1, 2);
+        INSERT INTO events (guild_id, channel_id, creator_id, title, starts_at, tz)
+        VALUES (1, 2, 3, 'Kept', '2030-01-01T12:00:00.123456Z', 'Europe/Lisbon');
+        INSERT INTO rsvps (event_id, user_id, status) VALUES (1, 4, 'maybe')
+        """)?
+}
+
+/// Existing rows and schema columns that the baseline must preserve.
+fn snapshot() -> str needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT concat_ws(E'\n',
+          (SELECT string_agg(t::text, ';' ORDER BY t::text) FROM guild_settings t),
+          (SELECT string_agg(t::text, ';' ORDER BY t::text) FROM events t),
+          (SELECT string_agg(t::text, ';' ORDER BY t::text) FROM rsvps t),
+          (SELECT string_agg(t::text, ';' ORDER BY t::text) FROM _sqlx_migrations t),
+          (SELECT string_agg(concat_ws(' ', table_name, column_name, data_type, column_default), ';'
+                             ORDER BY table_name, ordinal_position)
+             FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name <> 'schema_migrations'))
+        """.scalar<str>()?
+}
+
+fn recorded() -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce(string_agg(concat_ws(' ', version, name, checksum), ';' ORDER BY version), '') FROM schema_migrations".scalar<str>()?
+}
+
+fn expected_records() -> str {
+    std.text.join(["${m.version} ${m.name} ${sql.Migration.checksum(m.up)}" for m in migrations()], ";")
+}
+
+fn has_schema_migrations() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT to_regclass('schema_migrations') IS NOT NULL".scalar<bool>()?
+}
+
+test "an empty database is migrated, and a second start changes nothing" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            assert migrate_database()? == 3
+            assert recorded()? == expected_records()
+            assert migrate_database()? == 0
+            assert recorded()? == expected_records()
+            assert !sql"SELECT to_regclass('_sqlx_migrations') IS NOT NULL".scalar<bool>()?
+        }
+        db.destroy()?
+    }
+}
+
+test "a database that SQLx migrated is baselined and left unchanged" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            sqlx_database()?
+            let before = snapshot()?
+            assert migrate_database()? == 0
+            assert recorded()? == expected_records()
+            assert snapshot()? == before
+            assert migrate_database()? == 0
+            assert recorded()? == expected_records()
+            assert snapshot()? == before
+        }
+        db.destroy()?
+    }
+}
+
+test "an empty schema_migrations from an interrupted start is filled" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            sqlx_database()?
+            sql.exec_script("CREATE TABLE schema_migrations (version BIGINT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)")?
+            assert migrate_database()? == 0
+            assert recorded()? == expected_records()
+        }
+        db.destroy()?
+    }
+}
+
+fn expect_incomplete(successful: i64) needs { sql.Db } fails { sql.Error } {
+    let before = snapshot()?
+    let reported = try { let _ = migrate_database()?; false } catch {
+        BaselineError.IncompleteSqlxSchema { successful: got } => got == successful,
+        _ => ?,
+    }
+    assert reported
+    assert !has_schema_migrations()?
+    assert snapshot()? == before
+}
+
+test "an incomplete _sqlx_migrations fails and changes nothing" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            sqlx_database()?
+            let _ = sql"UPDATE _sqlx_migrations SET success = false WHERE version = 3".exec()?
+            expect_incomplete(2)?
+            let _ = sql"DELETE FROM _sqlx_migrations WHERE version > 1".exec()?
+            expect_incomplete(1)?
+        }
+        db.destroy()?
+    }
+}
+
+test "a baseline that fails halfway records nothing" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            sqlx_database()?
+            // The third insert fails, after two succeeded.
+            sql.exec_script("CREATE TABLE schema_migrations (version BIGINT PRIMARY KEY CHECK (version < 3), name TEXT NOT NULL, checksum TEXT NOT NULL)")?
+            assert try { let _ = migrate_database()?; false } catch { sql.Error.Constraint => true, _ => ? }
+            assert recorded()? == ""
+        }
+        db.destroy()?
+    }
+}
+
+test "a second migrator waits for the first" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            sql.tx(|mut tx: sql.Tx| -> () {
+                let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(${7_242_559i64})")?
+                // It waits until the test's `lock_timeout`.
+                assert try { let _ = migrate_database()?; false } catch { sql.Error.Busy => true, _ => ? }
+                assert !has_schema_migrations()?
+            })?
+            assert migrate_database()? == 3
+        }
+        db.destroy()?
+    }
+}

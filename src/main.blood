@@ -1,0 +1,230 @@
+/// Startup.
+namespace rally
+
+/// Migrates the database, checks tzdata, then runs the bot, web server, and scheduler.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        match (std.sys.Env.arg(0), std.sys.Env.arg(1)) {
+            (.None, _) => {},
+            (.Some(arg), .None) if arg == "healthcheck" => {
+                provide { http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
+                    return healthcheck()
+                }
+            },
+            _ => return stop("Usage: rally-bot [healthcheck]"),
+        }
+        let config = Config.from_env() catch {
+            e => return stop("Invalid configuration: ${e.message()}")
+        }
+        let _ = Zone.load("Europe/Lisbon") catch {
+            ZoneError.Unknown(name) => return stop("Load the timezone $name: tzdata is missing"),
+        }
+        let pool_config = database_pool_config(config.database_url.expose()) catch {
+            e => return stop("Invalid configuration: DATABASE_URL is not a supported postgres:// URL ($e)")
+        }
+        let pool = sql.pg.Pool.open(pool_config) catch {
+            e => return stop("Connect to Postgres: $e")
+        }
+        defer pool.close()
+        provide { sql.pg.Pooled(pool) } {
+            try { let _ = migrate_database()? } catch {
+                BaselineError.IncompleteSqlxSchema { successful } =>
+                    return stop("Run migrations: ${BaselineError.IncompleteSqlxSchema { successful }.message()}"),
+                e => {
+                    let detail = if pool.last_server_error() is .Some(server) { server.message.clone() } else { "" }
+                    return stop("Connect to Postgres and run migrations: $e $detail")
+                }
+            }
+        }
+        let health_config = health_pool_config(config.database_url.expose()) catch {
+            e => return stop("Invalid configuration: DATABASE_URL is not a supported postgres:// URL ($e)")
+        }
+        let health_pool = sql.pg.Pool.open(health_config) catch {
+            e => return stop("Connect to Postgres: $e")
+        }
+        defer health_pool.close()
+        let listener = http.listen_on(http.ANY_ADDR, config.health_port.to_u16()) catch {
+            e => return stop("Bind the health port: $e")
+        }
+        defer std.sys.Net.close(move listener) ?? ()
+        provide { discord.Live, JsonStdout(config.log_level) } {
+          provide { RallyObserver } {
+            let token = discord.cli.token() catch { e => return discord.cli.exit_code(.Err(e)) }
+            let client = discord.Client.new(token, discord.Options {
+                intents: .Only([.Guilds]),
+            }) catch { e => return discord.cli.exit_code(.Err(e)) }
+            defer client.close()
+            let application_id = client.application_id() catch { e => return discord.cli.exit_code(.Err(e)) }
+            client.prepare<RallyEvent>() catch { e => return discord.cli.exit_code(.Err(e)) }
+            let registration = client.register(discord.commands<RallyEvent>(), .Global, true) catch {
+                e => return discord.cli.exit_code(.Err(e)),
+            }
+            discord.Observer.observe(.Registered(registration))
+            let names = list_timezone_names(ZONEINFO_DIR) catch { e => return stop("List timezones: $e") }
+            let patient = discord.rest.Client.new(token) catch { e => return discord.cli.exit_code(.Err(e)) }
+            let bounded = discord.rest.Client.new(token, bounded_rest_config()) catch {
+                e => { patient.close(); return discord.cli.exit_code(.Err(e)) },
+            }
+            let status = GatewayStatus.new()
+            defer status.close()
+            let cache = RetryCache.new()
+            defer cache.close()
+            let scheduler_stop = std.tasks.CancelSource.new()
+            defer scheduler_stop.close()
+            provide { Web(status, health_pool, homepage(application_id)), Timezones.Listed(names), DiscordActions.Live(move patient, move bounded) } {
+                let result = scope {
+                    let worker = fork { scheduler_with_pool(pool, scheduler_stop.token()) }
+                    let ended = run_with_web(client, listener, status) { ctx, event => handle_with_pool(pool, cache, ctx, event) }
+                    scheduler_stop.cancel()
+                    worker.join_ok()
+                    ended
+                }
+                match result {
+                    .Ok(()) => 0,
+                    .Err(e) => { std.Log.error("Discord client stopped: ${discord_detail(e)}"); 1 },
+                }
+            }
+          }
+        }
+    }
+}
+
+@derive(discord.Events)
+pub enum RallyEvent {
+    Settings(SettingsCommand),
+    Event(EventCommand),
+    Events(EventsCommand),
+    AddToCalendar(AddToCalendar),
+    Autocomplete(discord.Autocomplete),
+    Click(ComponentId),
+    Form(EventForm),
+    Invalid(discord.Invalid),
+}
+
+priv fn scheduler_with_pool(pool: sql.pg.Pool, stop: std.tasks.CancelToken)
+    needs { DiscordActions, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+    provide { sql.pg.Pooled(pool) } { run_scheduler(stop) }
+}
+
+pub fn handle_with_pool(pool: sql.pg.Pool, cache: RetryCache, ctx: discord.Context, event: RallyEvent) -> Result<(), str>
+    needs { discord.Io, DiscordActions, Timezones, std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } {
+    provide { sql.pg.Pooled(pool) } {
+        try { dispatch(ctx, event, cache)? } catch {
+            DbError.InvalidSnowflake(id) => unexpected(ctx, "Invalid Discord ID $id"),
+            DbError.InvalidStoredSnowflake(id) => unexpected(ctx, "Invalid stored Discord ID $id"),
+            ZoneError.Unknown(_) => unexpected(ctx, "Unknown timezone"),
+            discord.Error.Config(reason) => unexpected(ctx, reason),
+            discord.Error.Invalid(reason) => unexpected(ctx, reason),
+            discord.Error.Interaction(reason) => unexpected(ctx, reason),
+            discord.Error.Missing(reason) => unexpected(ctx, reason),
+            discord.Error.NotSent(reason) => unexpected(ctx, "$reason"),
+            discord.Error.IntentOff { intent, needed_by } => unexpected(ctx, "$needed_by needs $intent"),
+            discord.Error.Unauthorized => unexpected(ctx, "Discord refused the bot token"),
+            discord.Error.Api(e) => unexpected(ctx, "${e.route}: HTTP ${e.status}, Discord code ${e.code}"),
+            discord.Error.RateLimited { route, retry_after_ms, .. } => unexpected(ctx, "$route is rate limited for $retry_after_ms ms"),
+            discord.Error.Network { sent, .. } => unexpected(ctx, "Discord connection failed (request possibly sent: $sent)"),
+            discord.Error.TooLate { route, .. } => unexpected(ctx, "$route was too late"),
+            discord.Error.Decode { route, .. } => unexpected(ctx, "Unexpected answer to $route"),
+            discord.Error.Closed { code, .. } => unexpected(ctx, "Discord closed the connection (code $code)"),
+            discord.Error.SessionLimit { reset_after_ms } => unexpected(ctx, "Discord session limit for $reset_after_ms ms"),
+            discord.Error.Store(_) => unexpected(ctx, "Discord's shared store failed"),
+            e => unexpected(ctx, "$e"),
+        }
+    }
+    .Ok(())
+}
+
+priv fn unexpected(ctx: discord.Context, detail: str) needs { discord.Io, std.Log } {
+    let .InteractionCreate(interaction) = ctx.event else {
+        std.Log.error("Discord event failed: $detail")
+        return
+    }
+    let id = interaction.id
+    std.Log.error("Interaction $id failed: $detail")
+    if ctx.answer() is .Waiting {
+        if interaction.data is .Autocomplete(_) {
+            ctx.respond<str>([]) catch { e => std.Log.error("Could not answer autocomplete $id: ${discord_detail(e)}") }
+            return
+        }
+        ctx.reply("Could not complete the request. Try again.", ephemeral: true) catch {
+            e => std.Log.error("Could not answer interaction $id: ${discord_detail(e)}"),
+        }
+    }
+}
+
+priv fn dispatch(ctx: discord.Context, incoming: RallyEvent, cache: RetryCache)
+    needs { discord.Io, DiscordActions, Timezones, sql.Db, std.Log, std.sys.Clock, std.sys.Fs, std.tasks.Tasks }
+    fails { discord.Error, sql.Error, DbError, ZoneError } {
+    match incoming {
+        .Settings(c) => c.run(ctx)?,
+        .Event(c) => c.run(ctx)?,
+        .Events(c) => c.run(ctx)?,
+        .AddToCalendar(c) => c.run(ctx)?,
+        .Autocomplete(c) => suggest_timezones(ctx, c)?,
+        .Invalid(why) => invalid_submission(ctx, why)?,
+        .Click(click) => match click {
+            .Rsvp { event, status } => handle_rsvp(ctx, event.id, status)?,
+            .Manage { event } => handle_manage(ctx, event.id)?,
+            .Calendar { event } => handle_calendar(ctx, event.id)?,
+            .Edit { event } => handle_edit(ctx, event.id)?,
+            .Cancel { event } => handle_cancel(ctx, event.id)?,
+            .Retry { interaction } => retry_form(ctx, cache, discord.InteractionId.new(interaction.id))?,
+        },
+        .Form(.Event { state, title, when, duration, location, description }) => {
+            let guild = ctx.guild_id()?
+            let bound_guild = match state.target { .Create(c) => c.guild, .Edit { guild: id, .. } => id }
+            if guild != bound_guild || ctx.user()?.id != state.owner {
+                return ctx.reply("Only the person who opened this form can submit it.", ephemeral: true)?
+            }
+            if state.expires <= form_seconds() {
+                return ctx.reply("This form expired. Open it again.", ephemeral: true)?
+            }
+            let input = EventInput {
+                title: title.clone(), when: when.clone(), duration: duration.clone(),
+                location: location.clone(), description: description.clone(),
+            }
+            match state.target {
+                .Create(options) => submit_create(ctx, cache, options, input)?,
+                .Edit { id, starts_at, .. } => submit_edit(ctx, guild, id, starts_at, input)?,
+            }
+        },
+    }
+}
+
+priv fn invalid_submission(ctx: discord.Context, why: discord.Invalid) needs { discord.Io, std.Log } fails { discord.Error } {
+    let i = ctx.interaction()?
+    let .ModalSubmit(data) = i.data else {
+        if !(i.data is .Component(_)) { unexpected(ctx, invalid_interaction(why)) }
+        return
+    }
+    if !data.custom_id.starts_with("event:") { return }
+    std.Log.warn("Could not read event form ${i.id}: ${invalid_interaction(why)}")
+    let state = discord.InCustomId.from_part<FormState>(data.custom_id[6..data.custom_id.len()].clone())
+    let text = if state is .Some(s) && s.target is .Edit { .. } {
+        "Could not read the edit form. Try again."
+    } else { "Could not read the event form. Run /event again." }
+    ctx.reply(text, ephemeral: true)?
+}
+
+priv fn stop(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1
+}
+
+/// `healthcheck` calls this machine over plain HTTP.
+priv fn loopback_client_config() -> http.ClientFetchConfig {
+    http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+}
+
+priv fn healthcheck() -> u8 needs { std.sys.Env, std.sys.Stdio, http.Client } {
+    let port = health_port_from_env() catch {
+        e => return stop(e.message())
+    }
+    let request = http.ClientRequest.get("http://127.0.0.1:$port/health")
+        .with_timeout(http.ClientTimeout { total_ms: 3_000 })
+    let response = http.Client.execute(request) catch {
+        e => return stop("Health check request failed: $e")
+    }
+    if response.status != 200 { return stop("Health endpoint returned status ${response.status}") }
+    0
+}

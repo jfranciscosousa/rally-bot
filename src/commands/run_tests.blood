@@ -1,0 +1,398 @@
+/// `/settings`, `/events` and the autocomplete, run through `discord.Fake` with a real database.
+/// The fake's person is user 500 in server 200, and the bot is user 1.
+namespace rally
+
+/// View Channel, Send Messages, Embed Links, Attach Files, Manage Threads, Create Public Threads
+/// and Send Messages in Threads.
+priv const ALL_REQUIRED: str = "326417566720"
+
+priv fn home() -> discord.GuildId { discord.GuildId.new(200) }
+
+priv fn other_server() -> discord.GuildId { discord.GuildId.new(999) }
+
+/// The closure of an event runs as its own task, so it cannot take `sql.Db` from outside, and it
+/// cannot wire a layer. `main` needs a helper like this one, which provides `sql.Db` from the pool.
+fn with_database(pool: sql.pg.Pool, ctx: discord.Context, event: CommandsUnderTest) -> Result<(), str> needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, Timezones } {
+    provide { sql.pg.Pooled(pool) } {
+        try { on_command_under_test(ctx, event)? } catch { _ => return .Err("the handler failed") }
+    }
+    .Ok(())
+}
+
+/// Runs a typed command as `main` will run it.
+fn run_command(fake: discord.Fake, pool: sql.pg.Pool, typed: str) -> discord.Outcome<str> needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, Timezones } fails { discord.Error } {
+    fake.run(typed) { ctx, event => with_database(pool, ctx, event) }?
+}
+
+fn handle_event(fake: discord.Fake, pool: sql.pg.Pool, event: discord.Event) -> discord.Outcome<str> needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, Timezones } {
+    fake.handle(event) { ctx, read => with_database(pool, ctx, read) }
+}
+
+/// Lets the bot handle the command as an administrator, and returns its ephemeral answer.
+fn run_as_admin(fake: discord.Fake, pool: sql.pg.Pool, typed: str) -> str needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, Timezones } fails { discord.Error } {
+    fake.allow([.Administrator])
+    assert run_command(fake, pool, typed)? is .Handled
+    let reply = fake.reply()
+    assert reply.ephemeral
+    reply.content.clone()
+}
+
+priv fn stub_channel(fake: discord.Fake, overwrites: str) {
+    fake.api().reply("GET /channels/5", .Json("{\"id\":\"5\",\"type\":0,\"guild_id\":\"200\",\"permission_overwrites\":$overwrites}"))
+}
+
+/// The bot has role 21 besides `@everyone`. Like every stubbed answer, these work once.
+priv fn stub_server(fake: discord.Fake, owner: str, everyone: str, role: str) {
+    fake.api().reply("GET /guilds/200", .Json("{\"id\":\"200\",\"owner_id\":\"$owner\",\"roles\":[{\"id\":\"200\",\"permissions\":\"$everyone\"},{\"id\":\"21\",\"permissions\":\"$role\"}]}"))
+    fake.api().reply("GET /guilds/200/members/1", .Json(r#"{"user":{"id":"1"},"roles":["21"]}"#))
+}
+
+fn settings_rows() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.column<i64>(sql"SELECT count(*) FROM guild_settings")?[0]
+}
+
+priv fn requests_to(fake: discord.Fake, route: str) -> u64 {
+    [r.route.clone() for r in fake.sent() if r.route == route].len()
+}
+
+test "/settings refuses a person who is not an administrator" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let _ = migrate_database()?
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            // Discord hides the command from them, but an admin of the server can show it.
+            fake.allow([.ManageGuild])
+            let command = fake.command("settings", r#"[{"name":"timezone","type":3,"value":"Asia/Tokyo"}]"#)
+            let outcome = handle_event(fake, pool, command)
+            assert outcome is .Handled
+            assert fake.reply().content == "Only admins can change settings."
+            assert fake.reply().ephemeral
+            assert settings_rows()? == 0
+        }
+        db.destroy()?
+    }
+}
+
+test "/settings without options shows the settings and creates the defaults" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let _ = migrate_database()?
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            let text = run_as_admin(fake, pool, "/settings")?
+            assert text == "**Settings**\nEvents channel: not set\nTimezone: Europe/Lisbon\nReminder: 1h"
+            assert settings_rows()? == 1
+            assert fake.sent().len() == 1
+        }
+        db.destroy()?
+    }
+}
+
+test "/settings saves the timezone and each reminder, and keeps the rest" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let _ = migrate_database()?
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            let text = run_as_admin(fake, pool, "/settings timezone:America/New_York")?
+            assert text == "**Settings**\nEvents channel: not set\nTimezone: America/New_York\nReminder: 1h"
+
+            let choices: Vec<(str, Option<i32>)> = [
+                ("15m", .Some(15)), ("30m", .Some(30)), ("1h", .Some(60)), ("2h", .Some(120)), ("1d", .Some(1440)),
+                ("none", .None),
+            ]
+            for choice in choices {
+                let text = run_as_admin(fake, pool, "/settings reminder:${choice.0}")?
+                assert text == "**Settings**\nEvents channel: not set\nTimezone: America/New_York\nReminder: ${choice.0}"
+                assert GuildSettings.get_or_create(home())?.default_reminder_minutes == choice.1
+            }
+        }
+        db.destroy()?
+    }
+}
+
+test "/settings saves a channel that Rally has full access to" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let _ = migrate_database()?
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            stub_channel(fake, "[]")
+            stub_server(fake, "500", "0", ALL_REQUIRED)
+            let text = run_as_admin(fake, pool, "/settings channel:5 timezone:Asia/Tokyo reminder:2h")?
+            assert text == "**Settings**\nEvents channel: <#5>\nTimezone: Asia/Tokyo\nReminder: 2h"
+            assert requests_to(fake, "GET /channels/5") == 1
+            assert requests_to(fake, "GET /guilds/200") == 1
+            assert requests_to(fake, "GET /guilds/200/members/1") == 1
+
+            // The server's owner and administrators need no permissions of their own.
+            stub_channel(fake, "[]")
+            stub_server(fake, "1", "0", "0")
+            assert run_as_admin(fake, pool, "/settings channel:5")?.contains("<#5>")
+            stub_server(fake, "500", "0", "8")
+            stub_channel(fake, r#"[{"id":"200","type":0,"allow":"0","deny":"1024"}]"#)
+            assert run_as_admin(fake, pool, "/settings channel:5")?.contains("<#5>")
+        }
+        db.destroy()?
+    }
+}
+
+test "/settings names the missing permissions and changes nothing" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let _ = migrate_database()?
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            stub_server(fake, "500", ALL_REQUIRED, "0")
+            // Embed Links is denied to everyone and allowed again for role 21 of the bot. Attach
+            // Files and Manage Threads are denied to the bot itself.
+            stub_channel(fake, r#"[{"id":"200","type":0,"allow":"0","deny":"16384"},{"id":"21","type":0,"allow":"16384","deny":"0"},{"id":"1","type":1,"allow":"0","deny":"17179901952"}]"#)
+            let text = run_as_admin(fake, pool, "/settings channel:5 timezone:Asia/Tokyo")?
+            assert text == "⚠️ Rally is missing permissions in <#5>, so the events channel is **not changed**.\nMissing:\n• Attach Files\n• Manage Threads\nOpen the channel, choose **Edit Channel → Permissions**, allow these for Rally, then run `/settings` again."
+            assert settings_rows()? == 0
+
+            // The warning must list only the permissions not granted.
+            stub_server(fake, "500", ALL_REQUIRED, "0")
+            stub_channel(fake, r#"[{"id":"200","type":0,"allow":"0","deny":"1024"}]"#)
+            let text = run_as_admin(fake, pool, "/settings channel:5")?
+            assert text.contains("Missing:\n• View Channel\nOpen")
+            assert settings_rows()? == 0
+        }
+        db.destroy()?
+    }
+}
+
+test "/settings reports a hidden channel and changes nothing" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let _ = migrate_database()?
+            let _ = GuildSettings.upsert(home(), SettingsPatch { events_channel_id: .Some(discord.ChannelId.new(9)) })?
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            let expected = "⚠️ Rally cannot see <#5>, so the events channel is **not changed**.\nGive Rally these permissions in that channel:\n• View Channel\n• Send Messages\n• Embed Links\n• Attach Files\n• Manage Threads\n• Create Public Threads\n• Send Messages in Threads\nOpen the channel, choose **Edit Channel → Permissions**, add Rally, then run `/settings` again."
+            fake.api().reply("GET /channels/5", .Status { status: 403, json: r#"{"code":50001,"message":"Missing Access"}"# })
+            assert run_as_admin(fake, pool, "/settings channel:5 reminder:none")? == expected
+            fake.api().reply("GET /channels/5", .Status { status: 404, json: r#"{"code":10003,"message":"Unknown Channel"}"# })
+            assert run_as_admin(fake, pool, "/settings channel:5")? == expected
+
+            let saved = GuildSettings.get_or_create(home())?
+            assert saved.events_channel_id == .Some(discord.ChannelId.new(9))
+            assert saved.default_reminder_minutes == .Some(60)
+        }
+        db.destroy()?
+    }
+}
+
+test "/settings fails on another Discord error and changes nothing" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let _ = migrate_database()?
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            fake.api().reply("GET /channels/5", .Status { status: 403, json: r#"{"code":50013,"message":"Missing Permissions"}"# })
+            fake.allow([.Administrator])
+            let outcome = run_command(fake, pool, "/settings channel:5")?
+            assert outcome is .Failed { .. }
+            assert settings_rows()? == 0
+        }
+        db.destroy()?
+    }
+}
+
+test "/settings rejects an unknown timezone and changes nothing" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let _ = migrate_database()?
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            assert run_as_admin(fake, pool, "/settings timezone:Mars/Base reminder:15m")? == "Unknown timezone: Mars/Base"
+            // Names are case-sensitive, and a path to a zone file is not a name.
+            assert run_as_admin(fake, pool, "/settings timezone:europe/lisbon")? == "Unknown timezone: europe/lisbon"
+            assert run_as_admin(fake, pool, "/settings timezone:posix/Europe/Lisbon")? == "Unknown timezone: posix/Europe/Lisbon"
+            let long = ""
+            for _ in 0..101 { long.push("é") }
+            assert run_as_admin(fake, pool, "/settings timezone:$long")? == "Unknown timezone: ${long[0..200]}"
+            assert settings_rows()? == 0
+        }
+        db.destroy()?
+    }
+}
+
+test "/settings changes only its own server" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let _ = migrate_database()?
+            let _ = GuildSettings.upsert(other_server(), SettingsPatch { default_reminder_minutes: .Some(.Some(15)) })?
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            assert run_as_admin(fake, pool, "/settings reminder:1d")?.contains("Reminder: 1d")
+            assert GuildSettings.get_or_create(other_server())?.default_reminder_minutes == .Some(15)
+        }
+        db.destroy()?
+    }
+}
+
+/// A posted event that starts in `minutes`.
+fn posted_event(guild: discord.GuildId, title: str, minutes: i64, message: i64) -> Event needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error, DbError, ZoneError } {
+    let seconds = std.sys.Clock.wall().ns / 1_000_000_000 + minutes * 60
+    let event = Event.insert(NewEvent {
+        guild_id: guild,
+        channel_id: discord.ChannelId.new(34),
+        creator_id: discord.UserId.new(500),
+        details: EventDetails {
+            title: title.clone(),
+            description: .None,
+            location: .None,
+            starts_at: std.time.Timestamp { ns: seconds * 1_000_000_000 },
+            duration_minutes: .None,
+        },
+        tz: Zone.load("UTC")?,
+        reminder_minutes: .None,
+    })?
+    Event.set_discord_ids(event.id, discord.MessageId.new(message.to_u64()), .None)?
+    event
+}
+
+priv fn line(event: Event, title: str, going: u64, message: i64) -> str {
+    "**$title** <t:${event.starts_at.ns / 1_000_000_000}:R> · ✅ $going · [Open](https://discord.com/channels/200/34/$message)"
+}
+
+test "/events reports an empty list, without the events of another server" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed([]) } {
+            let _ = migrate_database()?
+            let _ = posted_event(other_server(), "Elsewhere", 60, 7)?
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            // Everyone can use it.
+            let outcome = run_command(fake, pool, "/events")?
+            assert outcome is .Handled
+            assert fake.reply().content == "No upcoming events."
+            assert fake.reply().ephemeral
+        }
+        db.destroy()?
+    }
+}
+
+test "/events lists ten events of this server in start order, and pings nobody" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed([]) } {
+            let _ = migrate_database()?
+            let _ = posted_event(other_server(), "Elsewhere", 1, 7)?
+            let expected: Vec<str> = []
+            // Inserted from last to first.
+            for i in 0..12 {
+                let n = 11 - i.to_i64()
+                let event = posted_event(home(), "@everyone $n", 60 + n, 1000 + n)?
+                if n == 0 {
+                    let _ = Rsvp.upsert(home(), event.id, discord.UserId.new(10), .Going)?
+                    let _ = Rsvp.upsert(home(), event.id, discord.UserId.new(11), .Maybe)?
+                }
+                if n < 10 {
+                    expected.push(line(event, "@everyone $n", if n == 0 { 1 } else { 0 }, 1000 + n))
+                }
+            }
+            expected.sort_by(|a: str, b: str| -> Ordering { by_message(a, b) })
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            let outcome = run_command(fake, pool, "/events")?
+            assert outcome is .Handled
+            assert fake.reply().content == std.text.join(expected, "\n")
+            assert fake.reply().ephemeral
+
+            let sent = fake.sent()
+            // Deferred first, then the list.
+            assert sent.len() == 2
+            assert sent[0].route.ends_with("/callback")
+            assert sent[0].body.contains("\"type\":5")
+            assert sent[1].route.ends_with("/messages/@original")
+            assert sent[1].body.contains("\"allowed_mentions\":{\"parse\":[]")
+        }
+        db.destroy()?
+    }
+}
+
+/// The message IDs at the ends of the lines have the same number of digits.
+priv fn by_message(a: str, b: str) -> Ordering {
+    let left = a[a.len() - 5..].clone()
+    let right = b[b.len() - 5..].clone()
+    left.cmp(right)
+}
+
+test "/events says so when the database fails" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed([]) } {
+            // No migrations, so the events table is missing.
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            let outcome = run_command(fake, pool, "/events")?
+            assert outcome is .Failed { .. }
+            assert fake.reply().content == "Could not list upcoming events. Try again."
+            assert fake.reply().ephemeral
+        }
+        db.destroy()?
+    }
+}
+
+test "the timezone option suggests names" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool), discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+            let fake = discord.Fake.new()?
+            defer fake.close()
+            let typing = fake.typing("/settings timezone:lisbon")
+            assert handle_event(fake, pool, typing) is .Handled
+            assert fake.suggestions() == ["Europe/Lisbon"]
+            assert fake.sent()[0].body.contains("{\"name\":\"Europe/Lisbon\",\"value\":\"Europe/Lisbon\"}")
+
+            // `/event create` has the same option.
+            let typing = fake.typing("/event create timezone:")
+            assert handle_event(fake, pool, typing) is .Handled
+            assert fake.suggestions().len() == 25
+
+            let typing = fake.typing("/event create title:lisbon")
+            assert handle_event(fake, pool, typing) is .Handled
+            assert fake.suggestions().is_empty()
+        }
+        db.destroy()?
+    }
+}

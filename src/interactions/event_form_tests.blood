@@ -1,0 +1,86 @@
+namespace rally
+
+priv fn input() -> EventInput {
+    EventInput {
+        title: " Game night  ", when: " 2026-12-20 21:00 ", duration: .Some(" 3h "),
+        location: .Some(" Town square "), description: .Some(" Bring a map. \n"),
+    }
+}
+
+priv fn parsed_input(form: EventInput) -> EventDetails needs { std.sys.Fs } fails { TimeParseError, ZoneError, std.Malformed } {
+    parse_event_details(form, Zone.load("America/New_York")?, std.time.parse_rfc3339("2026-12-09T12:00:00Z")?)?
+}
+
+priv fn input_error(form: EventInput) -> Option<TimeParseError> needs { std.sys.Fs } fails { ZoneError, std.Malformed } {
+    try { let _ = parsed_input(form)?; .None } catch {
+        ZoneError.Unknown(name) => fail ZoneError.Unknown(name),
+        std.Malformed { at } => fail std.Malformed { at },
+        e => .Some(e),
+    }
+}
+
+test "parses and trims event fields" {
+    provide { std.sys.Host } {
+        let event = parsed_input(input())?
+        assert event.title == "Game night"
+        assert event.starts_at == std.time.parse_rfc3339("2026-12-21T02:00:00Z")?
+        assert event.duration_minutes == .Some(180)
+        assert event.location == .Some("Town square")
+        assert event.description == .Some("Bring a map.")
+    }
+}
+
+test "uses event as the title when blank" {
+    provide { std.sys.Host } {
+        assert parsed_input(EventInput { title: " \t ", ..input() })?.title == "Event"
+    }
+}
+
+test "drops blank optional fields" {
+    provide { std.sys.Host } {
+        let event = parsed_input(EventInput { duration: .Some(" "), location: .Some(" \t"), description: .Some("\n "), ..input() })?
+        assert event.duration_minutes is .None && event.location is .None && event.description is .None
+    }
+}
+
+test "rejects invalid when" {
+    provide { std.sys.Host } {
+        assert input_error(EventInput { when: "not a date", ..input() })? is .Some(TimeParseError.InvalidWhen)
+    }
+}
+
+test "rejects past date" {
+    provide { std.sys.Host } {
+        assert input_error(EventInput { when: "2026-12-01 21:00", ..input() })? is .Some(TimeParseError.NotFuture)
+    }
+}
+
+test "rejects bad duration" {
+    provide { std.sys.Host } {
+        assert input_error(EventInput { duration: .Some("30s"), ..input() })? is .Some(TimeParseError.InvalidDuration)
+    }
+}
+
+test "each timezone fits in a modal custom ID with full size snowflakes" {
+    provide { std.sys.Host } {
+        let names = list_timezone_names(ZONEINFO_DIR)?
+        assert names.len() > 0
+        for name in names {
+            let big = std.u64.MAX
+            let state = FormState {
+                owner: discord.UserId.new(big), expires: big,
+                target: .Create(CreateOptions {
+                    guild: discord.GuildId.new(big), channel: discord.ChannelId.new(big), zone: name.clone(), reminder: .None,
+                }),
+            }
+            let data = discord.ModalData {
+                custom_id: "event:${discord.InCustomId.to_part(state)}", fields: [], resolved: discord.Resolved {},
+            }
+            assert data.custom_id.len() <= 100
+            let .Some(decoded) = discord.InCustomId.from_part<FormState>(discord.InCustomId.to_part(state)) else { assert false; continue }
+            assert decoded.owner == state.owner && decoded.expires == state.expires
+            let .Create(c) = decoded.target else { assert false; continue }
+            assert c.guild.get() == big && c.channel.get() == big && c.zone == name && c.reminder is .None
+        }
+    }
+}

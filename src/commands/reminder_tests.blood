@@ -1,0 +1,6 @@
+namespace rally
+
+test "reminder_choice_minutes" {
+    assert ReminderChoice.Hour1.minutes() == .Some(60)
+    assert ReminderChoice.NoReminder.minutes() is .None
+}

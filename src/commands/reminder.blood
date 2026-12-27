@@ -1,0 +1,38 @@
+/// Reminder choices.
+namespace rally
+
+/// The `reminder` option of `/settings` and `/event`.
+@derive(Copy, Eq, Show)
+pub enum ReminderChoice { Minutes15, Minutes30, Hour1, Hours2, Day1, NoReminder }
+
+/// Minutes for storage. The "none" choice is `.None`.
+pub fn ReminderChoice.minutes(choice: ReminderChoice) -> Option<i32> {
+    match choice {
+        .Minutes15 => .Some(15),
+        .Minutes30 => .Some(30),
+        .Hour1 => .Some(60),
+        .Hours2 => .Some(120),
+        .Day1 => .Some(1440),
+        .NoReminder => .None,
+    }
+}
+
+/// Keep each registered choice's integer value stable for clients that cached the command.
+impl discord.FromOption for ReminderChoice {
+    fn option_type() -> discord.OptionType { .Integer }
+    fn choices() -> Vec<discord.Choice> {
+        let names = ["15m", "30m", "1h", "2h", "1d", "none"]
+        [discord.Choice { name: names[i].clone(), value: .Integer(i.to_i64()) } for i in 0..names.len()]
+    }
+    fn from_option(data: discord.CommandData, name: str) -> Self fails { discord.Invalid } {
+        match data.get_integer(name) ?? -1 {
+            0 => .Minutes15,
+            1 => .Minutes30,
+            2 => .Hour1,
+            3 => .Hours2,
+            4 => .Day1,
+            5 => .NoReminder,
+            _ => fail .Outdated(name.clone()),
+        }
+    }
+}

@@ -1,0 +1,252 @@
+namespace rally
+
+test "finds an event on legacy posts" {
+    let message = std.json.decode<discord.Message>(r#"{"id":"3","channel_id":"2","author":{"id":"1","username":"bot"},"components":[{"type":1,"components":[{"type":2,"style":3,"custom_id":"rsvp:42:going"}]}]}"#)?
+    assert event_id_from_post(message) == .Some(42)
+    let empty = std.json.decode<discord.Message>(r#"{"id":"3","channel_id":"2","author":{"id":"1","username":"bot"}}"#)?
+    assert event_id_from_post(empty) == .None
+}
+
+test "calendar text escapes separators, controls and newlines" {
+    assert calendar_escape_text("Bring dice; \r\nnot cards\\tokens,\0\t") == "Bring dice\\; \\nnot cards\\\\tokens\\,\t"
+}
+
+test "calendar folding preserves UTF-8 and limits line bytes" {
+    let input = "DESCRIPTION:"
+    for _ in 0..60 { input.push("🎲") }
+    let folded = calendar_fold_line(input)
+    for line in folded.split("\r\n") { assert line.len() <= 75 }
+    assert folded.replace("\r\n ", "") == "${input}\r\n"
+}
+
+test "calendar escaping property" {
+    verify.property(seed: 495, trials: 200) { mut t =>
+        let count = t.pick(200)
+        let input = ""
+        let expected = ""
+        for _ in 0..count {
+            match t.pick(5) {
+                0 => { input.push(","); expected.push("\\,") },
+                1 => { input.push(";"); expected.push("\\;") },
+                2 => { input.push("\\"); expected.push("\\\\") },
+                3 => { input.push("\r\n"); expected.push("\\n") },
+                _ => { input.push("🎲"); expected.push("🎲") },
+            }
+        }
+        calendar_escape_text(input) == expected
+    }
+}
+
+test "calendar folding property" {
+    verify.property(seed: 494, trials: 200) { mut t =>
+        let count = t.pick(200)
+        let input = ""
+        for i in 0..count {
+            if i % 2 == 0 { input.push("🎲") } else { input.push("é") }
+        }
+        let folded = calendar_fold_line(input)
+        let valid = true
+        for line in folded.split("\r\n") { if line.len() > 75 { valid = false } }
+        valid && folded.replace("\r\n ", "") == "${input}\r\n"
+    }
+}
+
+priv fn calendar_event() -> Event {
+    // 2027-03-14T06:30:00Z
+    let starts_at = std.time.Timestamp { ns: 1_805_005_800 * 1_000_000_000 }
+    Event {
+        id: 42,
+        guild_id: discord.GuildId.new(1),
+        channel_id: discord.ChannelId.new(2),
+        message_id: .Some(discord.MessageId.new(3)),
+        thread_id: .Some(discord.ChannelId.new(4)),
+        thread_controls_message_id: .Some(discord.MessageId.new(5)),
+        creator_id: discord.UserId.new(6),
+        title: "Games & pizza, 🎲",
+        description: .Some("Bring dice; \r\nnot cards\\tokens"),
+        location: .Some("Room #2"),
+        starts_at,
+        duration_minutes: .Some(90),
+        // The export is in UTC and reads only the instants, so the zone's rules don't matter.
+        tz: Zone { name: "America/New_York", rules: time.TimeZone.utc() },
+        reminder_minutes: .None,
+        status: .Scheduled,
+        reminded_at: .None,
+        archived_at: .None,
+        created_at: starts_at,
+        updated_at: starts_at,
+    }
+}
+
+priv fn after_minutes(t: std.time.Timestamp, minutes: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: t.ns + minutes * 60_000_000_000 }
+}
+
+priv fn form_decode(text: str) -> str fails { std.Malformed } {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == '%' {
+            let high = hex.find(text[at + 1..at + 2]) ?? 0
+            let low = hex.find(text[at + 2..at + 3]) ?? 0
+            out.push_byte((high * 16 + low).to_u8())
+            at += 3
+        } else {
+            out.push_byte(if text.byte(at) == '+' { ' ' } else { text.byte(at) })
+            at += 1
+        }
+    }
+    out.to_str()?
+}
+
+priv fn button_url(reply: discord.MessageOptions) -> str {
+    for row in reply.components {
+        if row is .ActionRow(components) {
+            for component in components {
+                if component is .Button(button) { return button.url.clone() }
+            }
+        }
+    }
+    ""
+}
+
+test "exports utc times across a daylight saving change" {
+    let event = calendar_event()
+    let link = "https://discord.com/channels/1/2/3"
+    let end = after_minutes(event.starts_at, 90)
+    let file = calendar_ics(event, end, discord.MessageId.new(3), link)
+    let lines = file.split("\r\n")
+    for line in [
+        "UID:rally-3@rally.invalid",
+        "DTSTAMP:20270314T063000Z",
+        "DTSTART:20270314T063000Z",
+        "DTEND:20270314T080000Z",
+        r"SUMMARY:Games & pizza\, 🎲",
+        r"DESCRIPTION:Bring dice\; \nnot cards\\tokens",
+        "LOCATION:Room #2",
+        "URL:https://discord.com/channels/1/2/3",
+    ] {
+        assert lines.contains(line)
+    }
+    assert file.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n")
+    assert file.ends_with("END:VEVENT\r\nEND:VCALENDAR\r\n")
+
+    let url = google_calendar_url(event, end, link) ?? ""
+    let query = Map.new<str, str>()
+    for pair in url.replace("https://calendar.google.com/calendar/render?", "").split("&") {
+        let parts = pair.split("=")
+        query.insert(form_decode(parts[0])?, form_decode(parts[1])?)
+    }
+    assert query.lookup("action") == .Some("TEMPLATE")
+    assert query.lookup("text") == .Some(event.title.clone())
+    assert query.lookup("location") == .Some("Room #2")
+    assert query.lookup("dates") == .Some("20270314T063000Z/20270314T080000Z")
+    assert (query.lookup("details") ?? "").ends_with(link)
+}
+
+test "folds utf8 without splitting characters and escapes newlines" {
+    let event = calendar_event()
+    let dice = ""
+    for _ in 0..60 { dice.push("🎲") }
+    event.description = .Some("$dice\rBEGIN:VEVENT\0")
+    let file = calendar_ics(event, event.starts_at, discord.MessageId.new(3), "")
+    for line in file.split("\r\n") { assert line.len() <= 75 }
+    let unfolded = file.replace("\r\n ", "")
+    assert unfolded.contains("DESCRIPTION:$dice\\nBEGIN:VEVENT\r\n")
+    assert google_calendar_url(event, event.starts_at, "") == .None
+}
+
+test "exports only from the saved posts and uses a default duration" {
+    let event = calendar_event()
+    event.duration_minutes = .None
+    let parent = export_reply(event, discord.ChannelId.new(2), discord.MessageId.new(3))
+    assert parent == export_reply(event, discord.ChannelId.new(4), discord.MessageId.new(5))
+    assert parent.files[0].name == "rally-event-42.ics"
+    assert parent.content.contains("uses 1 hour")
+    assert button_url(parent).contains("20270314T073000Z")
+    let other = export_reply(event, discord.ChannelId.new(2), discord.MessageId.new(5))
+    assert other.content == CALENDAR_NOT_AN_EVENT
+    assert export_reply(event, discord.ChannelId.new(4), discord.MessageId.new(99)).content == CALENDAR_NOT_AN_EVENT
+
+    event.status = .Cancelled
+    assert export_reply(event, discord.ChannelId.new(2), discord.MessageId.new(3)).content == "This event is cancelled."
+    event.status = .Ended
+    assert export_reply(event, discord.ChannelId.new(2), discord.MessageId.new(3)).content == "This event has ended."
+}
+
+test "refuses incomplete posts and times past the last instant" {
+    let channel = discord.ChannelId.new(2)
+    let message = discord.MessageId.new(3)
+    let event = calendar_event()
+    event.thread_id = .None
+    assert export_reply(event, discord.ChannelId.new(4), discord.MessageId.new(5)).content == CALENDAR_NOT_AN_EVENT
+    event.message_id = .None
+    assert export_reply(event, channel, message) == calendar_refusal(CALENDAR_NOT_AN_EVENT)
+    let late = calendar_event()
+    late.starts_at = std.time.Timestamp { ns: std.i64.MAX - 1 }
+    assert export_reply(late, channel, message) == calendar_refusal(CALENDAR_TIME_FAILED)
+    late.duration_minutes = .Some(std.i32.MAX)
+    assert calendar_end(late) == .None
+}
+
+test "the ics file and the Google link preserve exact escaping" {
+    let event = calendar_event()
+    let link = "https://discord.com/channels/1/2/3"
+    let end = after_minutes(event.starts_at, 90)
+    let id = discord.MessageId.new(3)
+    assert calendar_ics(event, end, id, link) == std.json.decode<str>(r##""BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Rally//Discord Event//EN\r\nBEGIN:VEVENT\r\nUID:rally-3@rally.invalid\r\nDTSTAMP:20270314T063000Z\r\nDTSTART:20270314T063000Z\r\nDTEND:20270314T080000Z\r\nSUMMARY:Games & pizza\\, 🎲\r\nURL:https://discord.com/channels/1/2/3\r\nDESCRIPTION:Bring dice\\; \\nnot cards\\\\tokens\r\nLOCATION:Room #2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n""##)?
+
+    let ascii = std.bytes.Bytes.new()
+    for i in 0..128 { ascii.push_byte(i.to_u8()) }
+    event.description = .Some("${ascii.to_str()?}é🎲")
+    event.title = "a+b c"
+    event.location = .None
+    assert google_calendar_url(event, end, link) == .Some(std.json.decode<str>(r##""https://calendar.google.com/calendar/render?action=TEMPLATE&text=a%2Bb+c&dates=20270314T063000Z%2F20270314T080000Z&details=%00%01%02%03%04%05%06%07%08%09%0A%0B%0C%0D%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F+%21%22%23%24%25%26%27%28%29*%2B%2C-.%2F0123456789%3A%3B%3C%3D%3E%3F%40ABCDEFGHIJKLMNOPQRSTUVWXYZ%5B%5C%5D%5E_%60abcdefghijklmnopqrstuvwxyz%7B%7C%7D%7E%7F%C3%A9%F0%9F%8E%B2%0A%0Ahttps%3A%2F%2Fdiscord.com%2Fchannels%2F1%2F2%2F3""##)?)
+
+    event.description = .None
+    assert calendar_ics(event, end, id, link) == std.json.decode<str>(r##""BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Rally//Discord Event//EN\r\nBEGIN:VEVENT\r\nUID:rally-3@rally.invalid\r\nDTSTAMP:20270314T063000Z\r\nDTSTART:20270314T063000Z\r\nDTEND:20270314T080000Z\r\nSUMMARY:a+b c\r\nURL:https://discord.com/channels/1/2/3\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n""##)?
+    assert google_calendar_url(event, end, link) == .Some(std.json.decode<str>(r##""https://calendar.google.com/calendar/render?action=TEMPLATE&text=a%2Bb+c&dates=20270314T063000Z%2F20270314T080000Z&details=https%3A%2F%2Fdiscord.com%2Fchannels%2F1%2F2%2F3""##)?)
+}
+
+// A reply to a new deferred message can omit empty lists, the attachment description and
+// `allowed_mentions` when the text does not mention anyone. The attachment slot ID can be text.
+test "calendar replies send the expected deferred response payloads" {
+    provide { discord.Live } {
+        let event = calendar_event()
+        assert_same_reply(export_reply(event, discord.ChannelId.new(2), discord.MessageId.new(3)), r##"{"attachments":[{"description":null,"filename":"rally-event-42.ics","id":0}],"components":[{"components":[{"disabled":false,"label":"Google Calendar","style":5,"type":2,"url":"https://calendar.google.com/calendar/render?action=TEMPLATE&text=Games+%26+pizza%2C+%F0%9F%8E%B2&dates=20270314T063000Z%2F20270314T080000Z&details=Bring+dice%3B+%0D%0Anot+cards%5Ctokens%0A%0Ahttps%3A%2F%2Fdiscord.com%2Fchannels%2F1%2F2%2F3&location=Room+%232"}],"type":1}],"content":"**Add to calendar** · <t:1805005800:F>\nOpen or import the attached `.ics` file in your calendar app.\nLater changes in Discord do not sync to your calendar.","embeds":[]}"##)?
+        assert_same_reply(export_reply(event, discord.ChannelId.new(2), discord.MessageId.new(5)), r##"{"content":"Use this on a Rally event post.","embeds":[]}"##)?
+        event.duration_minutes = .None
+        event.description = .Some(repeated_x())
+        assert_same_reply(export_reply(event, discord.ChannelId.new(4), discord.MessageId.new(5)), r##"{"attachments":[{"description":null,"filename":"rally-event-42.ics","id":0}],"content":"**Add to calendar** · <t:1805005800:F>\nOpen or import the attached `.ics` file in your calendar app.\nNo duration was set. The export uses 1 hour.\nLater changes in Discord do not sync to your calendar.","embeds":[]}"##)?
+    }
+}
+
+priv fn repeated_x() -> str {
+    let out = ""
+    for _ in 0..600 { out.push("x") }
+    out
+}
+
+priv fn send_calendar_reply(ctx: discord.Context, reply: discord.MessageOptions)
+    needs { discord.Io } fails { discord.Error } {
+    ctx.defer_reply(ephemeral: true)?
+    ctx.reply(reply)?
+}
+
+priv fn assert_same_reply(reply: discord.MessageOptions, expected_json: str)
+    needs { std.test.Asserts, discord.Io } fails { discord.Error, std.json.Bad } {
+    let fake = discord.Fake.new()?
+    defer fake.close()
+    send_calendar_reply(fake.context(), reply)?
+    assert fake.reply().ephemeral
+    let sent = fake.sent()
+    let body = sent[sent.len() - 1].body
+        .replace(r#""id":"0","#, r#""id":0,"#)
+        .replace(r#","allowed_mentions":{"parse":["users"],"replied_user":true}"#, "")
+        .replace(r#","components":[]"#, "")
+    let got = plain_json(std.json.Value.parse(body)?)
+    let expected = expected_json.replace(r#""description":null,"#, "")
+    let want = plain_json(std.json.Value.parse(expected)?)
+    assert got == want
+}

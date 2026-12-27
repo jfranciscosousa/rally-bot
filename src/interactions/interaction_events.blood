@@ -1,0 +1,68 @@
+namespace rally
+
+/// Treat lookup failure differently from a missing or foreign event.
+@derive(Copy, Show)
+pub struct EventLookupFailed {}
+
+pub fn load_interaction_event(guild: discord.GuildId, id: i64) -> Option<Event>
+    needs { sql.Db, std.sys.Fs, std.Log } fails { EventLookupFailed } {
+    Event.get(guild, id) catch {
+        DbError.InvalidSnowflake(value) => fail lookup_failed(id, "Invalid Discord ID $value"),
+        DbError.InvalidStoredSnowflake(value) => fail lookup_failed(id, "Invalid stored Discord ID $value"),
+        ZoneError.Unknown(_) => fail lookup_failed(id, "Unknown stored timezone"),
+        e => fail lookup_failed(id, "$e"),
+    }
+}
+
+priv fn lookup_failed(id: i64, detail: str) -> EventLookupFailed needs { std.Log } {
+    std.Log.error("Could not load event $id: $detail")
+    EventLookupFailed {}
+}
+
+pub fn refresh_after_interaction(id: i64) -> bool needs { sql.Db, DiscordActions, std.sys.Fs, std.tasks.Tasks, std.Log } {
+    try { refresh_event_posts(id)?; true } catch {
+        DbError.InvalidSnowflake(value) => refresh_failed(id, "Invalid Discord ID $value"),
+        DbError.InvalidStoredSnowflake(value) => refresh_failed(id, "Invalid stored Discord ID $value"),
+        ZoneError.Unknown(_) => refresh_failed(id, "Unknown stored timezone"),
+        ActionError.ThreadAlreadyCreated => refresh_failed(id, "Thread already created"),
+        ActionError.Failed(reason) => refresh_failed(id, reason),
+        std.tasks.Timeout {} => refresh_failed(id, "Discord request timed out"),
+        e => refresh_failed(id, "$e"),
+    }
+}
+
+priv fn refresh_failed(id: i64, detail: str) -> bool needs { std.Log } {
+    std.Log.warn("Could not refresh event $id posts: $detail")
+    false
+}
+
+pub fn handle_rsvp(ctx: discord.Context, id: i64, status: RsvpStatus)
+    needs { discord.Io, sql.Db, DiscordActions, std.sys.Fs, std.tasks.Tasks, std.Log } fails { discord.Error } {
+    ctx.defer_update()?
+    let guild = ctx.guild_id()?
+    let user = ctx.user()?.id
+    let saved = Rsvp.upsert(guild, id, user, status) catch {
+        DbError.InvalidSnowflake(value) => return rsvp_failed(ctx, id, "Invalid Discord ID $value")?,
+        DbError.InvalidStoredSnowflake(value) => return rsvp_failed(ctx, id, "Invalid stored Discord ID $value")?,
+        e => return rsvp_failed(ctx, id, "$e")?,
+    }
+    if saved is .None { return ctx.reply("This event is closed for RSVPs.", ephemeral: true)? }
+    if !refresh_after_interaction(id) {
+        ctx.reply("RSVP saved, but I could not update both event posts.", ephemeral: true)?
+    }
+    if status != .No {
+        let event = load_interaction_event(guild, id) catch {
+            EventLookupFailed {} => return ctx.reply("Could not process your RSVP. Try again.", ephemeral: true)?,
+        }
+        if event is .Some(e) && e.thread_id is .Some(thread) {
+            DiscordActions.add_thread_member(thread, user) catch {
+                error => std.Log.warn("Could not add user $user to event $id thread $thread: $error"),
+            }
+        }
+    }
+}
+
+priv fn rsvp_failed(ctx: discord.Context, id: i64, detail: str) needs { discord.Io, std.Log } fails { discord.Error } {
+    std.Log.error("Could not process RSVP for event $id: $detail")
+    ctx.reply("Could not process your RSVP. Try again.", ephemeral: true)?
+}

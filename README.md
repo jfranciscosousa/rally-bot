@@ -22,7 +22,7 @@ The **When** field accepts English dates such as `friday 8pm`, `31st december 7p
 
 - A Discord application with a bot user.
 - PostgreSQL.
-- Docker to run the image, or Rust 1.94 or later, OpenSSL development libraries, and `pkg-config` to build from source.
+- Docker to run the image, or [Blood](https://github.com/anomalyco/blood) 0.0.25 and Clang 16 or later to build from source.
 
 ### Configure the Discord application
 
@@ -39,7 +39,7 @@ The **When** field accepts English dates such as `friday 8pm`, `31st december 7p
 | `DISCORD_TOKEN` | Yes | | Discord bot token. Keep it secret. |
 | `DATABASE_URL` | Yes | | PostgreSQL connection string. |
 | `HEALTH_PORT` | No | `8080` | Port for the homepage and `/health`. |
-| `RUST_LOG` | No | `info` | Log filter. Rally writes JSON logs to stdout. |
+| `LOG_LEVEL` | No | `info` | Minimum level for JSON logs on stdout: `trace`, `debug`, `info`, `warn`, or `error`. |
 
 See [`.env.example`](.env.example).
 
@@ -56,7 +56,8 @@ From source:
 
 ```sh
 set -a; . ./.env; set +a
-cargo run --release
+blood pkg fetch
+blood run --release
 ```
 
 Rally does not read `.env` files itself. Export the variables before you start it.
@@ -75,7 +76,7 @@ To share the homepage, route a public HTTPS domain to `HEALTH_PORT`. Rally build
 
 ### Health checks
 
-`GET /health` returns `200` only when the Discord gateway is connected and the database responds. The Docker image has no shell or curl, so it uses `/bot healthcheck` as its `HEALTHCHECK`.
+`GET /health` returns `200` only when the Discord gateway is connected and the database responds. The Docker image uses `/bot healthcheck` as its `HEALTHCHECK`.
 
 ## Add an event to your calendar
 

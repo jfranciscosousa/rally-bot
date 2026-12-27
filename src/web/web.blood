@@ -1,0 +1,64 @@
+/// The web server: `/health`, the homepage and its icon.
+namespace rally
+
+@derive(Copy, std.Json)
+priv struct HealthBody { db: bool, gateway: bool }
+
+/// The routes. `page` comes from [[homepage]], and `pool` from [[health_pool_config]].
+pub layer Web(status: GatewayStatus, pool: sql.pg.Pool, page: str): http.App
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/health", 1)?
+        b.add(.Get, "/favicon.svg", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            1 => {
+                let db = database_answers(pool)
+                let gateway = status.is_connected()
+                http.Response.json(if db && gateway { 200 } else { 503 }, HealthBody { db, gateway })
+            },
+            2 => http.Response.text(200, FAVICON.clone()).with_content_type("image/svg+xml"),
+            _ => http.Response.text(200, page.clone()).with_content_type("text/html; charset=utf-8"),
+        }
+    }
+}
+
+/// Serves on `listener` until `stop` is set. A failure is logged, and the bot goes on without the
+/// web server.
+pub fn serve_web(listener: std.os.Fd, stop: std.sync.Atomic<bool>)
+    needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.Log } {
+    let options = http.ServeOptions { tick_ms: .Some(100), drain_ms: 1_000 }
+    try {
+        http.serve_on(listener, options) { _ => if stop.load(.Acquire) { .Stop } else { .Continue } }?
+    } catch {
+        std.sys.IoError { path, kind } => std.Log.error("Web server stopped: ${std.sys.IoError { path, kind }}"),
+        e => std.Log.error("Web server stopped: $e"),
+    }
+}
+
+/// Runs the bot until [[discord.Client.stop]] or a fatal Discord error, with the web server and the
+/// gateway status next to it. Both end with the bot.
+pub fn run_with_web<A: discord.Events, E: std.Show>(
+    client: discord.Client,
+    listener: std.os.Fd,
+    status: GatewayStatus,
+    on: (discord.Context, A) -> Result<(), E>,
+) -> Result<(), discord.Error> needs { discord.Io, http.App, std.sys.Net, std.sys.Poll, std.Log } {
+    // Made before the client connects, so that it sees the first `READY`.
+    let events = client.collector()
+    defer events.close()
+    let stop = std.sync.Atomic.new(false)
+    scope {
+        let web = fork { serve_web(listener, stop) }
+        let watcher = fork { status.follow(events, stop) }
+        let ended = try client.run(on)
+        stop.store(true, .Release)
+        web.join_ok()
+        watcher.join_ok()
+        ended
+    }
+}

@@ -1,0 +1,32 @@
+/// Records the SQLx schema in `sql.migrate` without changing the existing tables.
+namespace rally
+
+@derive(Copy, Eq, Show)
+pub enum BaselineError {
+    /// `_sqlx_migrations` does not show versions 1 to 3 as successful.
+    IncompleteSqlxSchema { successful: i64 },
+}
+
+pub fn BaselineError.message(e: BaselineError) -> str {
+    match e {
+        .IncompleteSqlxSchema { successful } =>
+            "_sqlx_migrations shows $successful of versions 1 to 3 as successful. Start the last Rust image once to finish its migrations, then start this version again",
+    }
+}
+
+/// If SQLx migrated this database and `schema_migrations` has no rows, records versions 1 to 3 as
+/// applied. All in one transaction, so a process that dies halfway leaves nothing behind.
+pub fn baseline_sqlx_schema() needs { sql.Db } fails { sql.Error, BaselineError } {
+    sql.tx(|mut tx: sql.Tx| -> () {
+        if !tx.scalar<bool>(sql"SELECT to_regclass('_sqlx_migrations') IS NOT NULL")? { return }
+        // The DDL of `sql.migrate`.
+        let _ = tx.exec(sql"CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)")?
+        if tx.scalar<i64>(sql"SELECT count(*) FROM schema_migrations")? > 0 { return }
+        let successful = tx.scalar<i64>(sql"SELECT count(*) FROM _sqlx_migrations WHERE version IN (1, 2, 3) AND success")?
+        if successful != 3 { fail BaselineError.IncompleteSqlxSchema { successful } }
+        for m in migrations() {
+            let checksum = sql.Migration.checksum(m.up)
+            let _ = tx.exec(sql"INSERT INTO schema_migrations (version, name, checksum) VALUES (${m.version}, ${m.name}, $checksum)")?
+        }
+    })?
+}

@@ -1,0 +1,76 @@
+/// The `custom_id`s of Rally's buttons. Messages that are already posted carry them, so their text
+/// must not change.
+namespace rally
+
+/// The event ID in a button ID: positive.
+@derive(Copy, Eq, Show)
+pub struct ButtonEvent { pub id: i64 }
+
+/// The interaction ID in a retry button ID: not zero.
+@derive(Copy, Eq, Show)
+pub struct ButtonRetry { pub id: u64 }
+
+/// Every button. Use a variant as the ID of a `discord.Button`, and put `ComponentId` into the bot's
+/// `discord.Events` enum to receive the clicks. They work only in servers. Renaming a variant or
+/// a field's order breaks old messages.
+@derive(discord.Components, Copy, Eq, Show)
+pub enum ComponentId {
+    /// `rsvp:{event}:{going|maybe|no}`
+    @discord.Components(guild_only)
+    Rsvp { event: ButtonEvent, status: RsvpStatus },
+    /// `manage:{event}`
+    @discord.Components(guild_only)
+    Manage { event: ButtonEvent },
+    /// `calendar:{event}`
+    @discord.Components(guild_only)
+    Calendar { event: ButtonEvent },
+    /// `edit:{event}`
+    @discord.Components(guild_only)
+    Edit { event: ButtonEvent },
+    /// `cancel:{event}`
+    @discord.Components(guild_only)
+    Cancel { event: ButtonEvent },
+    /// `retry:{interaction}`
+    @discord.Components(guild_only)
+    Retry { interaction: ButtonRetry },
+}
+
+/// Reads a button ID. `.None` for an invalid or unknown one.
+pub fn ComponentId.parse(custom_id: str) -> Option<ComponentId> {
+    let data = discord.ComponentData {
+        custom_id: custom_id.clone(), kind: .Button, id: .None, values: [], resolved: discord.Resolved {},
+    }
+    try { .Some(discord.Components.read<ComponentId>(data)?) } catch {
+        std.NotFound {} => .None,
+        // An event or retry ID that `from_part` refused, or a status that isn't a choice.
+        discord.Invalid.Outdated(_) => .None,
+        discord.Invalid.NotAMember(_) | discord.Invalid.Refused(_) | discord.Invalid.Malformed(_) => .None,
+    }
+}
+
+/// Only ASCII digits. Leading zeros are allowed.
+priv fn decimal(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    for i in 0..text.len() {
+        if text.byte(i) < '0' || text.byte(i) > '9' { return .None }
+    }
+    .Some(std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow {} => return .None })
+}
+
+impl discord.InCustomId for ButtonEvent {
+    fn to_part(x: Self) -> str { "${x.id}" }
+    fn from_part(move text: str) -> Option<Self> {
+        let n = decimal(text) ?? return .None
+        if n == 0 || n > std.i64.MAX.to_u64() { return .None }
+        .Some(ButtonEvent { id: n.to_i64() })
+    }
+}
+
+impl discord.InCustomId for ButtonRetry {
+    fn to_part(x: Self) -> str { "${x.id}" }
+    fn from_part(move text: str) -> Option<Self> {
+        let id = decimal(text) ?? return .None
+        if id == 0 { return .None }
+        .Some(ButtonRetry { id })
+    }
+}

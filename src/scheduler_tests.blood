@@ -1,0 +1,702 @@
+/// Scheduler tests use a single-connection pool for job calls to catch queries that try to
+/// take a second connection while holding one.
+namespace rally
+
+@derive(Copy, Eq, Show)
+enum Call {
+    Post(discord.ChannelId),
+    Controls(discord.ChannelId),
+    Edit(discord.MessageId),
+    Archive(discord.ChannelId),
+    Starter(discord.ChannelId),
+    Create(discord.ChannelId, discord.MessageId),
+    Member(discord.ChannelId, discord.UserId),
+}
+
+struct Sent { channel: discord.ChannelId, message: discord.MessageOptions, nonce: Option<str> }
+
+struct Edited { channel: discord.ChannelId, message: discord.MessageId, edit: discord.MessageEdit }
+
+struct FakeState {
+    calls: Vec<Call> = [],
+    /// Reminder messages.
+    posts: Vec<Sent> = [],
+    starters: Vec<Sent> = [],
+    controls: Vec<Sent> = [],
+    edits: Vec<Edited> = [],
+    fail_create: Vec<discord.MessageId> = [],
+    fail_controls: Vec<discord.ChannelId> = [],
+    already_created: Vec<discord.MessageId> = [],
+    /// Posts to these channels never answer.
+    hang_posts: Vec<discord.ChannelId> = [],
+    hang_create: Vec<discord.MessageId> = [],
+    fail_members: Vec<discord.UserId> = [],
+    /// Each edit waits until this many edits have started.
+    edits_wait_for: u64 = 0,
+    /// Each controls post takes this long.
+    post_delay_ms: i64 = 0,
+    /// How many hanging requests were cancelled.
+    cancelled: u64 = 0,
+}
+
+/// The test's handle to the state of a fake.
+struct Fake { shared: std.sync.Shared<std.sync.Mutex<FakeState>> }
+
+fn Fake.new() -> Fake { Fake { shared: std.sync.Shared.new_mutex(FakeState {}) } }
+
+fn Fake.close(move f: Fake) {
+    let Fake { shared } = move f
+    std.sync.Shared.release_mutex(move shared)
+}
+
+fn Fake.share(f: Fake) -> std.sync.Shared<std.sync.Mutex<FakeState>> { f.shared.share() }
+
+fn Fake.calls(f: Fake) -> Vec<Call> {
+    std.sync.Shared.with_mutex(f.shared) { mut s => s.calls.clone() }
+}
+
+fn Fake.count(f: Fake, call: Call) -> u64 {
+    let n: u64 = 0
+    for c in f.calls() { if c == call { n += 1 } }
+    n
+}
+
+fn Fake.posts(f: Fake) -> u64 { std.sync.Shared.with_mutex(f.shared) { mut s => s.posts.len() } }
+
+fn Fake.archives(f: Fake) -> u64 {
+    let n: u64 = 0
+    for c in f.calls() { if c is .Archive(_) { n += 1 } }
+    n
+}
+
+fn Fake.edit_count(f: Fake) -> u64 { std.sync.Shared.with_mutex(f.shared) { mut s => s.edits.len() } }
+
+/// Waits until the caller is cancelled. `with_timeout` is the only way out.
+fn hang(shared: std.sync.Shared<std.sync.Mutex<FakeState>>) needs { std.tasks.Tasks } fails { ActionError } {
+    std.tasks.sleep(std.time.seconds(120)) catch {
+        std.tasks.Cancelled {} => {
+            std.sync.Shared.with_mutex(shared) { mut s => s.cancelled += 1 }
+        },
+    }
+    fail .Failed("no answer")
+}
+
+layer DiscordActions.Recording(move shared: std.sync.Shared<std.sync.Mutex<FakeState>>): DiscordActions
+    needs { std.tasks.Tasks } {
+    fn post_message(channel: discord.ChannelId, message: discord.MessageOptions, nonce: Option<str>)
+        -> discord.MessageId fails { ActionError } {
+        let sent = Sent { channel, message: message.clone(), nonce: nonce.clone() }
+        let kind = nonce ?? ""
+        let (hangs, fails, delay) = std.sync.Shared.with_mutex(shared) { mut s =>
+            let hangs = s.hang_posts.contains(channel)
+            let fails = kind.starts_with("rsvp:") && s.fail_controls.contains(channel)
+            if kind.starts_with("topic:") {
+                s.calls.push(.Starter(channel))
+                s.starters.push(move sent)
+            } else if kind.starts_with("rsvp:") {
+                s.calls.push(.Controls(channel))
+                if !fails { s.controls.push(move sent) }
+            } else {
+                s.calls.push(.Post(channel))
+                s.posts.push(move sent)
+            }
+            (hangs, fails, s.post_delay_ms)
+        }
+        if hangs { hang(shared)? }
+        if fails { fail .Failed("controls failed") }
+        if delay > 0 {
+            std.tasks.sleep(std.time.millis(delay)) catch { std.tasks.Cancelled {} => fail .Failed("cancelled") }
+        }
+        if kind.starts_with("topic:") {
+            let id = std.num.parse_u64(kind[6..kind.len()]) catch { _ => fail .Failed("bad nonce") }
+            return starter_id(id)
+        }
+        discord.MessageId.new(1000 + channel.get())
+    }
+
+    fn edit_event_message(channel: discord.ChannelId, message: discord.MessageId, edit: discord.MessageEdit)
+        fails { ActionError } {
+        let wanted = std.sync.Shared.with_mutex(shared) { mut s =>
+            s.calls.push(.Edit(message))
+            s.edits.push(Edited { channel, message, edit: edit.clone() })
+            s.edits_wait_for
+        }
+        let waited: u64 = 0
+        while std.sync.Shared.with_mutex(shared, { mut s => s.edits.len() }) < wanted {
+            waited += 1
+            if waited > 200 { fail .Failed("the other edit did not start") }
+            std.tasks.sleep(std.time.millis(10)) catch { std.tasks.Cancelled {} => fail .Failed("cancelled") }
+        }
+    }
+
+    fn archive_thread(thread: discord.ChannelId) fails { ActionError } {
+        std.sync.Shared.with_mutex(shared) { mut s => s.calls.push(.Archive(thread)) }
+    }
+
+    fn create_thread(channel: discord.ChannelId, message: discord.MessageId, _title: str)
+        -> discord.ChannelId fails { ActionError } {
+        let (hangs, fails, exists) = std.sync.Shared.with_mutex(shared) { mut s =>
+            s.calls.push(.Create(channel, message))
+            (s.hang_create.contains(message), s.fail_create.contains(message), s.already_created.contains(message))
+        }
+        if hangs { hang(shared)? }
+        if fails { fail .Failed("create failed") }
+        if exists { fail .ThreadAlreadyCreated }
+        discord.ChannelId.new(message.get())
+    }
+
+    fn add_thread_member(thread: discord.ChannelId, user: discord.UserId) fails { ActionError } {
+        let fails = std.sync.Shared.with_mutex(shared) { mut s =>
+            s.calls.push(.Member(thread, user))
+            s.fail_members.contains(user)
+        }
+        if fails { fail .Failed("member failed") }
+    }
+}
+
+fn starter_id(event_id: u64) -> discord.MessageId { discord.MessageId.new(900 + event_id) }
+
+fn starter_of(event: Event) -> discord.MessageId { starter_id(event.id.to_u64()) }
+
+fn channel(id: u64) -> discord.ChannelId { discord.ChannelId.new(id) }
+
+fn user(id: u64) -> discord.UserId { discord.UserId.new(id) }
+
+/// A scratch database with the schema. The migrator needs two connections, so it has its own pool.
+fn migrated() -> Scratch needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots } fails { sql.Error, std.os.Errno, DatabaseUrlNotSet, BaselineError } {
+    let db = Scratch.create()?
+    provide { sql.pg.Open(db.pool_config()?) } {
+        let _ = migrate_database()?
+    }
+    db
+}
+
+fn single_connection(db: Scratch) -> sql.pg.PoolConfig fails { sql.Error } {
+    let config = db.pool_config()?
+    config.max_size = 1
+    config.acquire_timeout_ms = 3_000
+    config
+}
+
+/// An event with a posted message, one hour long, in the server `guild()`.
+fn posted(starts_at: std.time.Timestamp, message: u64, thread: Option<u64>, reminder: Option<i32>) -> Event
+    needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let event = Event.insert(new_event(starts_at, .Some(60), reminder, "Europe/Lisbon")?)?
+    let thread_id: Option<discord.ChannelId> = if thread is .Some(id) { .Some(channel(id)) } else { .None }
+    Event.set_discord_ids(event.id, discord.MessageId.new(message), thread_id)?
+    Event.get(guild(), event.id)? ?? fail sql.Error.NotFound
+}
+
+fn reload(event: Event) -> Event needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    Event.get(guild(), event.id)? ?? fail sql.Error.NotFound
+}
+
+fn respond(event: Event, id: u64, status: RsvpStatus) needs { sql.Db } fails { sql.Error, DbError } {
+    let _ = Rsvp.upsert(guild(), event.id, user(id), status)?
+}
+
+fn respond_range(event: Event, first: u64, end: u64) needs { sql.Db } fails { sql.Error, DbError } {
+    for id in first..end { respond(event, id, .Going)? }
+}
+
+fn fails_tick(now: std.time.Timestamp) -> bool
+    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Fs, std.Log, std.tasks.Tasks } {
+    (try run_once(now)) is .Err(_)
+}
+
+fn elapsed_ms(since: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - since) / 1_000_000 }
+
+test "reminder_posts_once_with_exact_mentions" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let e = posted(at(0), 4, .Some(5), .Some(30))?
+            respond(e, 10, .Going)?
+            respond(e, 11, .Maybe)?
+            respond(e, 12, .No)?
+            run_once(at(-25))?
+            run_once(at(-24))?
+            assert fake.posts() == 1
+            std.sync.Shared.with_mutex(fake.shared) { mut s =>
+                let post = s.posts[0]
+                assert post.channel == channel(5)
+                assert post.nonce is .None
+                assert post.message.content == "\u{23f0} **Game night** starts <t:${event_unix_seconds(at(0))}:F>\n<@10> <@11>"
+                assert post.message.allowed_mentions
+                    == .Some(discord.AllowedMentions { parse: [], users: [user(10), user(11)], replied_user: false })
+            }
+        }
+        db.destroy()?
+    }
+}
+
+test "large_reminder_is_split" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let e = posted(at(0), 4, .Some(5), .Some(30))?
+            respond_range(e, 100, 350)?
+            run_once(at(-25))?
+            std.sync.Shared.with_mutex(fake.shared) { mut s =>
+                assert s.posts.len() >= 3
+                assert s.posts[0].message.content.contains("Game night")
+                let all: Vec<u64> = []
+                for post in s.posts {
+                    let content = post.message.content.clone()
+                    assert content.len() < 1900
+                    let allowed = post.message.allowed_mentions ?? discord.AllowedMentions {}
+                    assert allowed.parse.is_empty()
+                    assert allowed.roles.is_empty()
+                    assert allowed.users.len() <= 90
+                    assert content.split("<@").len() == allowed.users.len() + 1
+                    for id in allowed.users {
+                        assert content.contains("<@$id>")
+                        all.push(id.get())
+                    }
+                }
+                all.sort()
+                assert all == [id for id in 100..350]
+            }
+        }
+        db.destroy()?
+    }
+}
+
+test "posts_full_event_in_thread_once_and_disables_rsvps_on_end" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let event = posted(at(0), 4, .Some(5), .None)?
+            let thread = channel(5)
+            let controls_message = discord.MessageId.new(1005)
+            respond(event, event.creator_id.get(), .Going)?
+            let attendees = Rsvp.list(event.id)?
+            let original = event_post(event, attendees.view_of())
+
+            run_once(at(-60))?
+            run_once(at(0))?
+            run_once(at(60))?
+
+            let event = reload(event)?
+            assert event.thread_controls_message_id == .Some(controls_message)
+            assert fake.count(.Controls(thread)) == 1
+            std.sync.Shared.with_mutex(fake.shared) { mut s =>
+                assert s.starters.is_empty()
+                assert s.controls[0].message == original
+                assert s.controls[0].message.content == ""
+                assert s.controls[0].nonce == .Some("rsvp:${event.id}")
+                assert s.edits.len() == 2
+                let parent_at = if s.edits[0].message == discord.MessageId.new(4) { 0 } else { 1 }
+                let parent = s.edits[parent_at].clone_edit()
+                let controls = s.edits[1 - parent_at].clone_edit()
+                assert s.edits[parent_at].channel == event.channel_id
+                assert s.edits[1 - parent_at].channel == thread
+                assert s.edits[1 - parent_at].message == controls_message
+                assert controls.embeds == parent.embeds
+                assert controls.components == parent.components
+                assert controls.content == .Some("")
+                assert parent.content is .None
+                let embeds = controls.embeds ?? []
+                assert embeds[0].footer == .Some(discord.EmbedFooter { text: "Ended" })
+                assert controls.components == .Some(event_buttons(event.id, .Ended))
+            }
+        }
+        db.destroy()?
+    }
+}
+
+fn Edited.clone_edit(e: Edited) -> discord.MessageEdit { e.edit.clone() }
+
+test "refresh_updates_both_copies_after_an_rsvp_and_edit" {
+    provide { std.sys.Host } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let event = posted(at(0), 4, .Some(5), .None)?
+            post_thread_event(event.id)?
+            respond(event, 42, .Maybe)?
+            let details = EventDetails {
+                title: "Board games",
+                description: .None,
+                location: .None,
+                starts_at: at(0),
+                duration_minutes: .None,
+            }
+            let _ = Event.edit(guild(), event.id, details)?
+            refresh_event_posts(event.id)?
+
+            std.sync.Shared.with_mutex(fake.shared) { mut s =>
+                assert s.edits.len() == 2
+                for edited in s.edits {
+                    let embeds = edited.edit.embeds ?? []
+                    assert embeds[0].title == .Some("Board games")
+                    let maybe = false
+                    for field in embeds[0].fields {
+                        if field.name == "❓ Maybe (1)" && field.value == "<@42>" { maybe = true }
+                    }
+                    assert maybe
+                }
+                assert s.edits[0].edit.components == s.edits[1].edit.components
+            }
+        }
+        db.destroy()?
+    }
+}
+
+test "retries_a_failed_controls_post_without_blocking_others" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let first = posted(at(0), 4, .Some(5), .None)?
+            let second = posted(at(0), 6, .Some(7), .None)?
+            std.sync.Shared.with_mutex(fake.shared) { mut s => s.fail_controls.push(channel(5)) }
+
+            assert fails_tick(at(-60))
+            assert reload(first)?.thread_controls_message_id is .None
+            assert reload(second)?.thread_controls_message_id is .Some(_)
+
+            std.sync.Shared.with_mutex(fake.shared) { mut s => s.fail_controls.clear() }
+            run_once(at(-60))?
+            assert fake.count(.Controls(channel(5))) == 2
+            assert fake.count(.Controls(channel(7))) == 1
+        }
+        db.destroy()?
+    }
+}
+
+test "thread_retry_reuses_starter_after_create_failure" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let event = posted(at(0), 4, .None, .None)?
+            let starter = starter_of(event)
+            let thread = channel(starter.get())
+            std.sync.Shared.with_mutex(fake.shared) { mut s => s.fail_create.push(starter) }
+
+            let failed: Option<()> = try setup_thread(event.id)
+            assert failed is .None
+            std.sync.Shared.with_mutex(fake.shared) { mut s =>
+                s.fail_create.clear()
+                s.already_created.push(starter)
+            }
+            run_once(at(-60))?
+
+            assert reload(event)?.thread_id == .Some(thread)
+            assert fake.count(.Starter(event.channel_id)) == 1
+            assert fake.count(.Create(event.channel_id, starter)) == 2
+            assert fake.count(.Member(thread, user(3))) == 1
+        }
+        db.destroy()?
+    }
+}
+
+test "late_reminder_is_skipped" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let event = posted(at(0), 4, .Some(5), .Some(30))?
+            run_once(at(90))?
+            assert fake.posts() == 0
+            assert reload(event)?.reminded_at is .Some(_)
+        }
+        db.destroy()?
+    }
+}
+
+test "ended_edits_message_once" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let _ = posted(at(0), 4, .Some(5), .None)?
+            run_once(at(61))?
+            run_once(at(62))?
+            assert fake.edit_count() == 1
+        }
+        db.destroy()?
+    }
+}
+
+test "archive_once_and_never_for_cancelled" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let _ = posted(at(0), 4, .Some(5), .None)?
+            let cancelled = posted(at(0), 6, .Some(7), .None)?
+            let _ = Event.cancel(guild(), cancelled.id)?
+            run_once(at(25 * 60))?
+            run_once(at(25 * 60 + 1))?
+            assert fake.archives() == 1
+            assert fake.count(.Archive(channel(7))) == 0
+        }
+        db.destroy()?
+    }
+}
+
+test "thread_retry_creates_and_adds_members" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let e = posted(at(0), 4, .None, .None)?
+            respond(e, 10, .Going)?
+            respond(e, 11, .Maybe)?
+            respond(e, 12, .No)?
+            // The creator also responds, and is added once.
+            respond(e, 3, .Going)?
+            std.sync.Shared.with_mutex(fake.shared) { mut s => s.fail_members.push(user(10)) }
+            run_once(at(-60))?
+            let got = reload(e)?
+            let starter = starter_of(e)
+            let thread = channel(starter.get())
+            assert got.thread_id == .Some(thread)
+            assert got.message_id == .Some(discord.MessageId.new(4))
+            assert fake.count(.Create(e.channel_id, starter)) == 1
+            std.sync.Shared.with_mutex(fake.shared) { mut s =>
+                assert s.starters[0].message.content == "Thread about event Game night"
+                assert s.starters[0].message.components.is_empty()
+                assert s.starters[0].message.allowed_mentions == .Some(discord.AllowedMentions.none())
+                assert s.starters[0].nonce == .Some("topic:${e.id}")
+            }
+            let members: Vec<u64> = []
+            for call in fake.calls() {
+                if call is .Member(t, u) {
+                    assert t == thread
+                    members.push(u.get())
+                }
+            }
+            // The creator first, then by response. A failed add does not stop the next ones.
+            assert members == [3, 10, 11]
+        }
+        db.destroy()?
+    }
+}
+
+test "failing_create_thread_does_not_block_others" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let bad = posted(at(0), 4, .None, .None)?
+            let good = posted(at(1), 6, .None, .None)?
+            let _ = posted(at(0), 8, .Some(9), .None)?
+            std.sync.Shared.with_mutex(fake.shared) { mut s => s.fail_create.push(starter_of(bad)) }
+            assert fails_tick(at(61))
+            assert reload(bad)?.thread_id is .None
+            assert reload(good)?.thread_id is .Some(_)
+            assert fake.edit_count() >= 1
+        }
+        db.destroy()?
+    }
+}
+
+test "a request that never answers is cancelled after 5 seconds and blocks nothing else" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            // The thread setup hangs at `create_thread`, the controls post at `post_message`.
+            let stuck = posted(at(30), 4, .None, .None)?
+            let silent = posted(at(30), 6, .Some(7), .None)?
+            let other = posted(at(31), 8, .Some(9), .None)?
+            let old = posted(at(-25 * 60), 10, .Some(11), .None)?
+            std.sync.Shared.with_mutex(fake.shared) { mut s =>
+                s.hang_create.push(starter_of(stuck))
+                s.hang_posts.push(channel(7))
+            }
+            let start = std.sys.Clock.now()
+            assert fails_tick(at(0))
+            let took = elapsed_ms(start)
+            assert took >= 10_000 && took < 15_000
+            assert std.sync.Shared.with_mutex(fake.shared) { mut s => s.cancelled } == 2
+            // The starter is saved, so the retry uses the same post.
+            assert reload(stuck)?.thread_id is .None
+            assert reload(silent)?.thread_controls_message_id is .None
+            assert reload(other)?.thread_controls_message_id is .Some(_)
+            assert fake.count(.Archive(channel(11))) == 1
+            assert reload(old)?.status == .Ended
+
+            std.sync.Shared.with_mutex(fake.shared) { mut s => s.hang_create.clear() }
+            setup_thread(stuck.id)?
+            assert fake.count(.Starter(stuck.channel_id)) == 1
+        }
+        db.destroy()?
+    }
+}
+
+test "both posts are edited at the same time" {
+    provide { std.sys.Host } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(single_connection(db)?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let event = posted(at(0), 4, .Some(5), .None)?
+            post_thread_event(event.id)?
+            std.sync.Shared.with_mutex(fake.shared) { mut s => s.edits_wait_for = 2 }
+            refresh_event_posts(event.id)?
+            assert fake.edit_count() == 2
+        }
+        db.destroy()?
+    }
+}
+
+test "two schedulers at once send one reminder and one controls post" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(db.pool_config()?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let _ = posted(at(10), 4, .Some(5), .Some(30))?
+            let _ = posted(at(10), 6, .None, .None)?
+            std.sync.Shared.with_mutex(fake.shared) { mut s => s.post_delay_ms = 300 }
+            let (first, second) = all { try run_once(at(0)), try run_once(at(0)) }
+            first?
+            second?
+            assert fake.posts() == 1
+            assert fake.count(.Controls(channel(5))) == 1
+            assert fake.count(.Starter(channel(2))) == 1
+        }
+        db.destroy()?
+    }
+}
+
+@derive(Copy, Show)
+struct Crash {}
+
+test "after a restart, a claimed reminder or archive is not sent, and an uncommitted post is repeated" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(db.pool_config()?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            let event = posted(at(0), 4, .Some(5), .Some(30))?
+            // The process stops after the claims and before the requests.
+            assert Event.claim_due_reminders(at(-25), 25)?.len() == 1
+            run_once(at(-24))?
+            assert fake.posts() == 0
+            assert Event.claim_due_archives(at(24 * 60), 25)?.len() == 1
+            run_once(at(24 * 60))?
+            assert fake.archives() == 0
+
+            // The process stops after Discord took the post and before the commit.
+            let second = posted(at(3000), 6, .Some(7), .None)?
+            let committed: Option<()> = try {
+                sql.tx(|mut tx: sql.Tx| -> () {
+                    provide { sql.InTx(tx.id()) } { post_thread_event(second.id)? }
+                    fail Crash {}
+                })?
+            }
+            assert committed is .None
+            assert reload(second)?.thread_controls_message_id is .None
+            run_once(at(2000))?
+            std.sync.Shared.with_mutex(fake.shared) { mut s =>
+                let nonces = [c.nonce.clone() for c in s.controls if c.channel == channel(7)]
+                assert nonces == [.Some("rsvp:${second.id}"), .Some("rsvp:${second.id}")]
+            }
+            assert reload(event)?.status == .Ended
+        }
+        db.destroy()?
+    }
+}
+
+test "the reminder split counts bytes and mentions" {
+    let users = [user(id) for id in 100..192]
+    let parts = split_reminder("h", users.view_of())
+    assert parts.len() == 2
+    assert parts[0].users.len() == 90
+    assert parts[1].users.len() == 2
+    assert parts[1].content == "<@190> <@191>"
+
+    // A mention of user 100 is 6 bytes, so this message has 1,900 bytes and still fits.
+    let header = ""
+    for _ in 0..1893 { header.push("x") }
+    let parts = split_reminder(header, users[0..1])
+    assert parts.len() == 1
+    assert parts[0].content.len() == 1900
+    header.push("x")
+    let parts = split_reminder(header, users[0..1])
+    assert parts.len() == 2
+    assert parts[0].users.is_empty()
+    assert parts[1].content == "<@100>"
+
+    let none: Vec<discord.UserId> = []
+    let parts = split_reminder("h", none.view_of())
+    assert parts.len() == 1
+    assert parts[0].content == "h"
+}
+
+test "a late tick runs once, then ticks align again" {
+    assert next_tick(0, 10, 30) == 30
+    assert next_tick(0, 30, 30) == 30
+    assert next_tick(0, 45, 30) == 30
+    assert next_tick(0, 100, 30) == 90
+    assert next_tick(90, 101, 30) == 120
+}
+
+/// Waits until the fake has `count` edits, for at most 20 seconds from `start`.
+fn wait_for_edits(fake: Fake, count: u64, start: u64) needs { std.sys.Clock, std.tasks.Tasks } {
+    while fake.edit_count() < count && elapsed_ms(start) < 20_000 {
+        std.tasks.sleep(std.time.millis(20)) catch { std.tasks.Cancelled {} => return }
+    }
+}
+
+test "the loop ticks at once, repeats and stops" {
+    provide { std.sys.Host, std.Log.Null } {
+        let db = migrated()?
+        let fake = Fake.new()
+        defer Fake.close(move fake)
+        provide { sql.pg.Open(db.pool_config()?), std.tasks.PoolTasks, DiscordActions.Recording(fake.share()) } {
+            // Due at any time after 2001, so the real clock of the loop claims it.
+            let past = std.time.Timestamp { ns: 1_000_000_000_000_000_000 }
+            let _ = posted(past, 4, .None, .None)?
+            let start = std.sys.Clock.now()
+            let stop = std.tasks.CancelSource.new()
+            scope {
+                let token = stop.token()
+                let scheduler = fork { run_scheduler(token, std.time.seconds(60)) }
+                wait_for_edits(fake, 1, start)
+                stop.cancel()
+                scheduler.join_ok()
+            }
+            stop.close()
+            // The first tick did not wait for the period, and the stop did not either.
+            assert elapsed_ms(start) < 30_000
+            assert fake.edit_count() == 1
+
+            let _ = posted(past, 6, .None, .None)?
+            let stop = std.tasks.CancelSource.new()
+            scope {
+                let token = stop.token()
+                let scheduler = fork { run_scheduler(token, std.time.millis(50)) }
+                wait_for_edits(fake, 2, start)
+                // A later tick picks up new work.
+                let added: Option<Event> = try posted(past, 8, .None, .None)
+                if added is .Some(_) { wait_for_edits(fake, 3, start) }
+                stop.cancel()
+                scheduler.join_ok()
+            }
+            stop.close()
+            assert fake.edit_count() == 3
+        }
+        db.destroy()?
+    }
+}

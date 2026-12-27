@@ -1,0 +1,13 @@
+namespace rally
+
+test "zones are loaded by their IANA name" {
+    provide { std.sys.Host } {
+        let lisbon = Zone.load("Europe/Lisbon")?
+        assert lisbon.name == "Europe/Lisbon"
+        // 2030-07-01T00:00:00Z, in summer time.
+        assert lisbon.rules.offset_at(1_909_094_400).offset_secs == 3600
+        assert Zone.load("UTC")?.rules.offset_at(0).offset_secs == 0
+        assert (try Zone.load("Not/AZone")) is .Err(.Unknown(_))
+        assert (try Zone.load("../etc/passwd")) is .Err(_)
+    }
+}

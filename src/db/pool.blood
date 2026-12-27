@@ -1,0 +1,47 @@
+/// Connection pool settings and database URL handling.
+namespace rally
+
+/// `database_url` can hold a password, so never print it. `PG*` variables and `.pgpass` are not read.
+pub fn database_pool_config(database_url: str) -> sql.pg.PoolConfig fails { sql.Error } {
+    let config = pg.Config.from_url(supported_url(database_url)) catch { _ => fail sql.Error.Usage }
+    sql.pg.PoolConfig {
+        // The connect timeout is 10 s, unless the URL has `connect_timeout`.
+        pg: config,
+        max_size: 5,
+        acquire_timeout_ms: 30_000,
+        idle_ttl_ns: 600_000_000_000,
+        max_lifetime_ns: 1_800_000_000_000,
+        // Replaces connections that a Postgres restart closed.
+        test_on_checkout: true,
+    }
+}
+
+/// `pg.Config.from_url` rejects parameters that it does not know, but SQLx accepted them. Keeps the
+/// ones that it knows, so that a `DATABASE_URL` that worked with SQLx still works. Without the
+/// certificate parameters, a TLS connection still verifies the server, against the system roots.
+priv fn supported_url(database_url: str) -> str {
+    let at = database_url.find("?") catch { std.NotFound {} => return database_url.clone() }
+    let kept: Vec<str> = []
+    let query = database_url[at + 1..].clone()
+    for pair in query.split("&") {
+        let key = pair.split("=")[0].clone()
+        if key == "sslmode" || key == "ssl-mode" {
+            kept.push("sslmode=${supported_sslmode(pair)}")
+        } else if key == "application_name" || key == "options" || key == "connect_timeout" {
+            kept.push(pair.clone())
+        }
+    }
+    let base = database_url[..at].clone()
+    if kept.is_empty() { base } else { "$base?${std.text.join(kept, "&")}" }
+}
+
+/// `allow` and `verify-ca` have no equal in `pg`, so they become the next stricter mode.
+priv fn supported_sslmode(pair: str) -> str {
+    let parts = pair.split("=")
+    let mode = if parts.len() > 1 { std.text.lower(parts[1]) } else { "" }
+    match mode {
+        "allow" => "prefer",
+        "verify-ca" => "verify-full",
+        _ => mode,
+    }
+}

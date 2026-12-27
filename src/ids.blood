@@ -1,0 +1,22 @@
+/// Database IDs (`events.id` is a `BIGSERIAL`, held as `i64`), and the conversion of Discord IDs to Postgres `BIGINT`.
+namespace rally
+
+@derive(Copy, Eq, Show)
+pub enum DbError {
+    /// A Discord ID that doesn't fit in a positive `BIGINT`.
+    InvalidSnowflake(u64),
+    /// A stored Discord ID that isn't positive.
+    InvalidStoredSnowflake(i64),
+}
+
+/// Converts a Discord ID before it goes into a query: `encode_snowflake(guild.get())?`.
+pub fn encode_snowflake(id: u64) -> i64 fails { DbError } {
+    if id == 0 || id > std.i64.MAX.to_u64() { fail .InvalidSnowflake(id) }
+    id.to_i64()
+}
+
+/// Validates a stored ID before it becomes one: `discord.GuildId.new(decode_snowflake(n)?)`.
+pub fn decode_snowflake(id: i64) -> u64 fails { DbError } {
+    if id <= 0 { fail .InvalidStoredSnowflake(id) }
+    id.to_u64()
+}

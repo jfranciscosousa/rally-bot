@@ -1,0 +1,84 @@
+/// The `/events` command.
+namespace rally
+
+/// List upcoming events with their start times, Going counts, and message links.
+@derive(discord.SlashCommand, Copy)
+@discord.SlashCommand(name: "events", guild_only)
+pub struct EventsCommand {}
+
+/// On a failure the user gets a short text, and the error is raised again for the log.
+pub fn EventsCommand.run(_c: EventsCommand, ctx: discord.Context) needs { discord.Io, sql.Db, std.sys.Fs, std.sys.Clock } fails { discord.Error, sql.Error, DbError, ZoneError } {
+    let guild = ctx.guild_id()?
+    ctx.defer_reply(ephemeral: true)?
+    try { show_upcoming(ctx, guild)? } catch {
+        e => {
+            ctx.edit_reply(discord.MessageEdit { content: .Some("Could not list upcoming events. Try again.") })?
+            fail e
+        },
+    }
+}
+
+priv fn show_upcoming(ctx: discord.Context, guild: discord.GuildId) needs { discord.Io, sql.Db, std.sys.Fs, std.sys.Clock } fails { discord.Error, sql.Error, DbError, ZoneError } {
+    let events = Event.list_upcoming(guild, std.sys.Clock.wall(), 10)?
+    ctx.edit_reply(discord.MessageEdit {
+        content: .Some(format_events(events)),
+        // Titles come from users, so nothing in them may ping.
+        allowed_mentions: .Some(discord.AllowedMentions { parse: [], users: [], roles: [], replied_user: false }),
+    })?
+}
+
+/// One line of the list, or `.None` for an event without a post.
+pub fn event_line(upcoming: UpcomingEvent) -> Option<str> {
+    let .Some(message) = upcoming.event.message_id else { return .None }
+    let title = escaped_title(upcoming.event.title)
+    let starts = upcoming.event.starts_at.ns / 1_000_000_000
+    .Some("**$title** <t:$starts:R> · ✅ ${upcoming.going_count} · [Open](https://discord.com/channels/${upcoming.event.guild_id}/${upcoming.event.channel_id}/$message)")
+}
+
+/// The first 80 characters, on one line, with Markdown and mention syntax escaped.
+priv fn escaped_title(title: str) -> str {
+    let special: Vec<str> = ["\\", "*", "_", "~", "`", "|", "[", "]", "<"]
+    let out = ""
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < title.len() && count < 80 {
+        let ch = std.text.decode_char(title, at)
+        let text = title[at..at + ch.len]
+        if ch.c == '\r' || ch.c == '\n' {
+            out.push(" ")
+        } else {
+            if special.contains(text.clone()) { out.push("\\") }
+            out.push(text)
+        }
+        at += ch.len
+        count += 1
+    }
+    out
+}
+
+/// Discord counts UTF-16 code units.
+pub fn utf16_length(text: str) -> u64 {
+    let length: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let ch = std.text.decode_char(text, at)
+        length += if ch.c > 0xFFFF { 2 } else { 1 }
+        at += ch.len
+    }
+    length
+}
+
+/// As many whole lines as stay under 2,000 UTF-16 code units.
+pub fn format_events(events: Vec<UpcomingEvent>) -> str {
+    let reply = ""
+    let length: u64 = 0
+    for upcoming in events {
+        let .Some(line) = event_line(upcoming) else { continue }
+        let separator: u64 = if reply.is_empty() { 0 } else { 1 }
+        length += separator + utf16_length(line)
+        if length >= 2000 { break }
+        if separator != 0 { reply.push("\n") }
+        reply.push(line)
+    }
+    if reply.is_empty() { "No upcoming events." } else { reply }
+}

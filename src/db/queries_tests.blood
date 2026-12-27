@@ -1,0 +1,469 @@
+/// PostgreSQL query, locking, and transaction tests.
+namespace rally
+
+fn guild() -> discord.GuildId { discord.GuildId.new(1) }
+
+/// 2030-01-01T12:00:00Z plus `minutes`.
+fn at(minutes: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: (1_893_499_200 + minutes * 60) * 1_000_000_000 }
+}
+
+fn details(starts_at: std.time.Timestamp, duration: Option<i32>) -> EventDetails {
+    EventDetails {
+        title: "Game night",
+        description: .Some("Bring snacks"),
+        location: .Some("Lisbon"),
+        starts_at,
+        duration_minutes: duration,
+    }
+}
+
+fn new_event(starts_at: std.time.Timestamp, duration: Option<i32>, reminder: Option<i32>, tz: str) -> NewEvent needs { std.sys.Fs } fails { ZoneError } {
+    NewEvent {
+        guild_id: guild(),
+        channel_id: discord.ChannelId.new(2),
+        creator_id: discord.UserId.new(3),
+        details: details(starts_at, duration),
+        tz: Zone.load(tz)?,
+        reminder_minutes: reminder,
+    }
+}
+
+/// A posted event with a thread.
+fn make(starts_at: std.time.Timestamp, duration: Option<i32>, reminder: Option<i32>) -> Event needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let event = Event.insert(new_event(starts_at, duration, reminder, "Europe/Lisbon")?)?
+    Event.set_discord_ids(event.id, discord.MessageId.new(4), .Some(discord.ChannelId.new(5)))?
+    let got = Event.get(guild(), event.id)? ?? fail sql.Error.NotFound
+    got
+}
+
+test "settings_defaults_and_patch" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let s = GuildSettings.get_or_create(guild())?
+            assert s.default_tz.name == "Europe/Lisbon"
+            assert s.default_reminder_minutes == .Some(60)
+            assert s.events_channel_id is .None
+
+            let s = GuildSettings.upsert(guild(), SettingsPatch {
+                events_channel_id: .Some(discord.ChannelId.new(9)),
+                default_tz: .Some(Zone.load("America/New_York")?),
+            })?
+            assert s.events_channel_id == .Some(discord.ChannelId.new(9))
+            assert s.default_tz.name == "America/New_York"
+            assert s.default_reminder_minutes == .Some(60)
+
+            let s = GuildSettings.upsert(guild(), SettingsPatch { default_reminder_minutes: .Some(.None) })?
+            assert s.default_reminder_minutes is .None
+            assert s.events_channel_id == .Some(discord.ChannelId.new(9))
+
+            let s = GuildSettings.get_or_create(guild())?
+            assert s.default_reminder_minutes is .None
+
+            let fresh = GuildSettings.upsert(discord.GuildId.new(2), SettingsPatch { default_reminder_minutes: .Some(.Some(15)) })?
+            assert fresh.default_reminder_minutes == .Some(15)
+            assert fresh.default_tz.name == "Europe/Lisbon"
+        }
+        db.destroy()?
+    }
+}
+
+test "insert_get_round_trip" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let inserted = Event.insert(new_event(at(0), .Some(90), .Some(30), "Europe/Lisbon")?)?
+            assert inserted.status == .Scheduled
+            assert inserted.message_id is .None
+            assert inserted.thread_id is .None
+            assert inserted.created_at == inserted.updated_at
+            assert inserted.created_at.ns <= std.time.wall_ns()
+
+            let got = Event.get(guild(), inserted.id)? ?? fail sql.Error.NotFound
+            assert got.guild_id == guild()
+            assert got.channel_id == discord.ChannelId.new(2)
+            assert got.creator_id == discord.UserId.new(3)
+            assert got.title == "Game night"
+            assert got.created_at == got.updated_at
+            assert got.created_at.ns <= std.time.wall_ns()
+            assert got.description == .Some("Bring snacks")
+            assert got.location == .Some("Lisbon")
+            assert got.starts_at == at(0)
+            assert got.duration_minutes == .Some(90)
+            assert got.tz.name == "Europe/Lisbon"
+            assert got.reminder_minutes == .Some(30)
+            assert got.reminded_at is .None
+            assert got.archived_at is .None
+
+            assert Event.get(discord.GuildId.new(99), got.id)? is .None
+            Event.delete(discord.GuildId.new(99), got.id)?
+            assert Event.get(guild(), got.id)? is .Some(_)
+            Event.delete(guild(), got.id)?
+            assert Event.get(guild(), got.id)? is .None
+        }
+        db.destroy()?
+    }
+}
+
+test "rsvp_upsert_and_cancelled" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let event = make(at(0), .None, .None)?
+            let user = discord.UserId.new(10)
+            let first = Rsvp.upsert(guild(), event.id, user, .Going)? ?? fail sql.Error.NotFound
+            assert first.status == .Going
+            let second = Rsvp.upsert(guild(), event.id, user, .Maybe)? ?? fail sql.Error.NotFound
+            assert second.status == .Maybe
+            assert second.updated_at.ns >= first.updated_at.ns
+            let list = Rsvp.list(event.id)?
+            assert list.len() == 1
+            assert list[0].status == .Maybe
+
+            assert Event.cancel(guild(), event.id)? is .Some(_)
+            assert Rsvp.upsert(guild(), event.id, user, .No)? is .None
+            assert Rsvp.upsert(guild(), 9999, user, .No)? is .None
+        }
+        db.destroy()?
+    }
+}
+
+test "rsvp_cannot_write_to_another_server" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let event = make(at(0), .None, .None)?
+            let saved = Rsvp.upsert(discord.GuildId.new(99), event.id, discord.UserId.new(10), .Going)?
+            assert saved is .None
+            assert Rsvp.list(event.id)?.is_empty()
+        }
+        db.destroy()?
+    }
+}
+
+test "edit_clears_reminded_only_on_time_change" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let event = make(at(0), .None, .Some(60))?
+            assert Event.claim_due_reminders(at(0), 10)?.len() == 1
+
+            let d = details(at(0), .Some(30))
+            d.title = "Renamed"
+            let edited = Event.edit(guild(), event.id, d)? ?? fail sql.Error.NotFound
+            assert edited.title == "Renamed"
+            assert edited.reminded_at is .Some(_)
+
+            d.starts_at = at(120)
+            let moved = Event.edit(guild(), event.id, d)? ?? fail sql.Error.NotFound
+            assert moved.reminded_at is .None
+            assert moved.starts_at == d.starts_at
+
+            assert Event.cancel(guild(), event.id)? is .Some(_)
+            assert Event.edit(guild(), event.id, d)? is .None
+            assert Event.cancel(guild(), event.id)? is .None
+            assert Event.edit(guild(), 9999, d)? is .None
+        }
+        db.destroy()?
+    }
+}
+
+test "reminders_claim_once_and_skip_late" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let event = make(at(0), .None, .Some(60))?
+
+            assert Event.claim_due_reminders(at(-61), 10)?.is_empty()
+            let due = Event.claim_due_reminders(at(-50), 10)?
+            assert due.len() == 1
+            assert !due[0].skip_late
+            assert due[0].event.reminded_at is .Some(_)
+            assert Event.claim_due_reminders(at(-50), 10)?.is_empty()
+
+            let late = make(at(0), .None, .Some(60))?
+            let due = Event.claim_due_reminders(at(1), 10)?
+            assert due.len() == 1
+            assert due[0].event.id == late.id
+            assert due[0].skip_late
+            assert event.id != late.id
+        }
+        db.destroy()?
+    }
+}
+
+test "endings_respect_duration" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let with = make(at(0), .Some(60), .None)?
+            let without = make(at(0), .None, .None)?
+
+            let ended = Event.claim_due_endings(at(30), 10)?
+            assert ended.len() == 1
+            assert ended[0].id == without.id
+            assert ended[0].status == .Ended
+
+            let ended = Event.claim_due_endings(at(60), 10)?
+            assert ended.len() == 1
+            assert ended[0].id == with.id
+            assert Event.claim_due_endings(at(300), 10)?.is_empty()
+        }
+        db.destroy()?
+    }
+}
+
+test "archives_skip_cancelled" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let keep = make(at(0), .None, .None)?
+            let cancelled = make(at(0), .None, .None)?
+            assert Event.cancel(guild(), cancelled.id)? is .Some(_)
+
+            assert Event.claim_due_archives(at(23 * 60), 10)?.is_empty()
+            let now = at(24 * 60)
+            let archived = Event.claim_due_archives(now, 10)?
+            assert archived.len() == 1
+            assert archived[0].id == keep.id
+            assert archived[0].archived_at == .Some(now)
+            assert Event.claim_due_archives(now, 10)?.is_empty()
+        }
+        db.destroy()?
+    }
+}
+
+/// Records the attempt inside the transaction that holds the claim.
+fn set_up_thread(event_id: i64) needs { sql.Db } fails { sql.Error, DbError } {
+    Event.record_thread_attempt(event_id, .Some(discord.MessageId.new(77)), .Some(discord.ChannelId.new(77)))?
+}
+
+test "missing_threads_claim_and_set" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let event = Event.insert(new_event(at(0), .None, .None, "UTC")?)?
+            Event.set_discord_ids(event.id, discord.MessageId.new(4), .None)?
+
+            assert Event.list_missing_threads(10)? == [event.id]
+            sql.tx(|mut tx: sql.Tx| -> () {
+                provide { sql.InTx(tx.id()) } {
+                    assert Event.claim_missing_thread(event.id)? is .Some(_)
+                }
+                // Outside `InTx`, this is a second transaction on another connection.
+                assert Event.claim_missing_thread(event.id)? is .None
+                provide { sql.InTx(tx.id()) } { set_up_thread(event.id)? }
+            })?
+
+            assert Event.list_missing_threads(10)?.is_empty()
+            let got = Event.get(guild(), event.id)? ?? fail sql.Error.NotFound
+            assert got.thread_id == .Some(discord.ChannelId.new(77))
+        }
+        db.destroy()?
+    }
+}
+
+test "list_upcoming_counts_going" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let now = at(0)
+            let soon = make(at(60), .None, .None)?
+            let later = make(at(120), .None, .None)?
+            let _past = make(at(-60), .None, .None)?
+            let running = make(at(-10), .Some(30), .None)?
+            let cancelled = make(at(180), .None, .None)?
+            let _ = Event.cancel(guild(), cancelled.id)?
+
+            let _ = Rsvp.upsert(guild(), soon.id, discord.UserId.new(1), .Going)?
+            let _ = Rsvp.upsert(guild(), soon.id, discord.UserId.new(2), .Going)?
+            let _ = Rsvp.upsert(guild(), soon.id, discord.UserId.new(3), .Maybe)?
+
+            let list = Event.list_upcoming(guild(), now, 10)?
+            assert [u.event.id for u in list] == [running.id, soon.id, later.id]
+            assert list[0].going_count == 0
+            assert list[1].going_count == 2
+            assert list[2].going_count == 0
+
+            assert Event.list_upcoming(guild(), now, 1)?.len() == 1
+        }
+        db.destroy()?
+    }
+}
+
+/// Reads the claim markers as one text.
+fn markers(event_id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT concat_ws('|', coalesce(reminded_at::text, '-'), coalesce(archived_at::text, '-'), status::text) FROM events WHERE id = $event_id".scalar<str>()?
+}
+
+test "failed_conversion_rolls_back_claims" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let event = make(at(0), .Some(10), .Some(30))?
+            let _ = sql"UPDATE events SET thread_id = 9, tz = 'Not/AZone' WHERE id = ${event.id}".exec()?
+            let late = at(3 * 24 * 60)
+
+            assert try { let _ = Event.claim_due_reminders(late, 10)?; false } catch { ZoneError.Unknown(_) => true, _ => ? }
+            assert try { let _ = Event.claim_due_endings(late, 10)?; false } catch { ZoneError.Unknown(_) => true, _ => ? }
+            assert try { let _ = Event.claim_due_archives(late, 10)?; false } catch { ZoneError.Unknown(_) => true, _ => ? }
+            assert markers(event.id)? == "-|-|scheduled"
+
+            // Inside a caller's transaction the savepoint rolls back, and the transaction stays usable.
+            sql.tx(|mut tx: sql.Tx| -> () {
+                provide { sql.InTx(tx.id()) } {
+                    assert try { let _ = Event.claim_due_endings(late, 10)?; false } catch { ZoneError.Unknown(_) => true, _ => ? }
+                    assert markers(event.id)? == "-|-|scheduled"
+                }
+            })?
+        }
+        db.destroy()?
+    }
+}
+
+/// Fails after it claimed.
+fn claim_then_fail(now: std.time.Timestamp) needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    assert Event.claim_due_endings(now, 10)?.len() == 1
+    fail sql.Error.Usage
+}
+
+test "a failed transaction returns its claims" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let event = make(at(0), .None, .None)?
+            let failed = try {
+                sql.tx(|mut tx: sql.Tx| -> () {
+                    provide { sql.InTx(tx.id()) } { claim_then_fail(at(1))? }
+                })?
+                false
+            } catch { sql.Error.Usage => true, _ => ? }
+            assert failed
+            assert markers(event.id)? == "-|-|scheduled"
+            assert Event.claim_due_endings(at(1), 10)?.len() == 1
+        }
+        db.destroy()?
+    }
+}
+
+test "two claimers never get the same row" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let first = make(at(0), .None, .Some(60))?
+            let second = make(at(1), .None, .Some(60))?
+            let now = at(24 * 60 + 5)
+
+            sql.tx(|mut tx: sql.Tx| -> () {
+                provide { sql.InTx(tx.id()) } {
+                    let mine = Event.claim_due_reminders(now, 1)?
+                    assert mine.len() == 1 && mine[0].event.id == first.id
+                }
+                // The first claim is not committed, so its row is locked and skipped.
+                let other = Event.claim_due_reminders(now, 10)?
+                assert other.len() == 1 && other[0].event.id == second.id
+            })?
+
+            sql.tx(|mut tx: sql.Tx| -> () {
+                provide { sql.InTx(tx.id()) } {
+                    assert [e.id for e in Event.claim_due_archives(now, 1)?] == [first.id]
+                }
+                assert [e.id for e in Event.claim_due_archives(now, 10)?] == [second.id]
+            })?
+
+            sql.tx(|mut tx: sql.Tx| -> () {
+                provide { sql.InTx(tx.id()) } {
+                    assert [e.id for e in Event.claim_due_endings(now, 1)?] == [first.id]
+                }
+                assert [e.id for e in Event.claim_due_endings(now, 10)?] == [second.id]
+            })?
+        }
+        db.destroy()?
+    }
+}
+
+test "thread posts are claimed once and block an RSVP while locked" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let event = make(at(0), .None, .None)?
+            assert Event.list_missing_thread_controls(at(-1), 10)? == [event.id]
+
+            sql.tx(|mut tx: sql.Tx| -> () {
+                provide { sql.InTx(tx.id()) } { assert Event.claim_thread_event_post(event.id)? is .Some(_) }
+                assert Event.claim_thread_event_post(event.id)? is .None
+            })?
+
+            sql.tx(|mut tx: sql.Tx| -> () {
+                provide { sql.InTx(tx.id()) } { assert Event.lock_event_posts(event.id)? is .Some(_) }
+                // `FOR SHARE` waits for `FOR NO KEY UPDATE`, until the test's `lock_timeout`.
+                assert try { let _ = Rsvp.upsert(guild(), event.id, discord.UserId.new(10), .Going)?; false } catch { sql.Error.Busy => true, _ => ? }
+                provide { sql.InTx(tx.id()) } {
+                    Event.record_thread_controls_attempt(event.id, .Some(discord.MessageId.new(8)))?
+                }
+            })?
+
+            assert Event.list_missing_thread_controls(at(-1), 10)?.is_empty()
+            assert Rsvp.upsert(guild(), event.id, discord.UserId.new(10), .Going)? is .Some(_)
+        }
+        db.destroy()?
+    }
+}
+
+test "instants keep their microseconds" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            let _ = migrate_database()?
+            let precise = std.time.Timestamp { ns: at(0).ns + 123_456_789 }
+            let event = Event.insert(new_event(precise, .None, .None, "UTC")?)?
+            assert event.starts_at.ns == at(0).ns + 123_456_000
+            let same = Event.edit(guild(), event.id, details(event.starts_at, .None))? ?? fail sql.Error.NotFound
+            assert same.starts_at == event.starts_at
+        }
+        db.destroy()?
+    }
+}
+
+test "the pool replaces connections that Postgres closed" {
+    provide { std.sys.Host } {
+        let db = Scratch.create()?
+        provide { sql.pg.Open(db.pool_config()?) } {
+            sql.tx(|mut tx: sql.Tx| -> () {
+                // Opens a second connection while the transaction holds the first.
+                assert sql"SELECT 1::int8".scalar<i64>()? == 1
+                assert tx.scalar<i64>(sql"SELECT 1::int8")? == 1
+            })?
+            // What a restart does to the idle connections.
+            let _ = sql"SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()".scalar<i64>()?
+            sql.tx(|mut tx: sql.Tx| -> () {
+                assert sql"SELECT 1::int8".scalar<i64>()? == 1
+                assert tx.scalar<i64>(sql"SELECT 1::int8")? == 1
+            })?
+        }
+        db.destroy()?
+    }
+}
+
+test "the pool has the configured size and time limits" {
+    let config = database_pool_config("postgres://user:secret@db.example/rally")?
+    assert config.max_size == 5
+    assert config.acquire_timeout_ms == 30_000
+    assert config.pg.connect_timeout_ms == 10_000
+    assert config.test_on_checkout
+}

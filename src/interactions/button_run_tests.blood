@@ -1,0 +1,164 @@
+namespace rally
+
+priv fn click_id(event: Event) -> ButtonEvent { ButtonEvent { id: event.id } }
+
+priv fn calendar_menu(fake: discord.Fake, id: i64, author: u64) -> discord.Event {
+    let .InteractionCreate(i) = fake.command("Add to calendar") else { return fake.command("Add to calendar") }
+    let .Command(data) = i.data else { return fake.command("Add to calendar") }
+    let messages: Map<str, discord.Message> = Map.new()
+    messages.insert("300", discord.Message {
+        id: discord.MessageId.new(300), channel_id: discord.ChannelId.new(100),
+        author: discord.User { id: discord.UserId.new(author), bot: author == 1 },
+        components: [.buttons([discord.Button.new(.Success, ComponentId.Rsvp { event: ButtonEvent { id }, status: .Going }, "Going")])],
+    })
+    .InteractionCreate(discord.Interaction {
+        data: .Command(discord.CommandData {
+            name: "Add to calendar", kind: .Message, target_id: .Some(discord.Snowflake.new(300)),
+            resolved: discord.Resolved { messages: move messages }, ..data.clone()
+        }),
+        ..i.clone()
+    })
+}
+
+test "RSVP clicks serialize both posts and reject closed or foreign events" {
+    provide { std.sys.Host, std.Log.Null } {
+      provide { discord.Live, Timezones.Listed(["UTC"]) } {
+        let db = migrated()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        let fake = discord.Fake.new()?
+        defer fake.close()
+        let cache = RetryCache.new()
+        defer cache.close()
+        let patient = fake.api().client()?
+        let bounded = fake.api().client(bounded_rest_config()) catch { e => { patient.close(); fail e } }
+        provide { sql.pg.Pooled(pool), DiscordActions.Live(move patient, move bounded) } {
+            let saved = fixture_event(home())?
+            let event = click_id(saved)
+            let going = fake.click(ComponentId.Rsvp { event, status: .Going })
+            let maybe = set_actor(fake.click(ComponentId.Rsvp { event, status: .Maybe }), 501, 200)
+            let (first, second) = all {
+                rally_handle(fake, pool, cache, going),
+                rally_handle(fake, pool, cache, maybe),
+            }
+            assert first is .Handled && second is .Handled
+            assert Rsvp.list(saved.id)?.len() == 2
+            assert requests_to(fake, "PATCH /channels/100/messages/300") == 2
+            assert requests_to(fake, "PATCH /channels/101/messages/400") == 2
+            assert requests_to(fake, "PUT /channels/101/thread-members/500") == 1
+            assert requests_to(fake, "PUT /channels/101/thread-members/501") == 1
+            let no = ComponentId.Rsvp { event, status: .No }
+            assert rally_handle(fake, pool, cache, fake.click(no)) is .Handled
+            assert rally_handle(fake, pool, cache, fake.click(no)) is .Handled
+            let responses = Rsvp.list(saved.id)?
+            assert responses.len() == 2 && [r.status for r in responses if r.user_id.get() == 500] == [.No]
+            assert requests_to(fake, "PUT /channels/101/thread-members/500") == 1
+            let foreign = fixture_event(other_server())?
+            let foreign_click = ComponentId.Rsvp { event: click_id(foreign), status: .Going }
+            assert rally_handle(fake, pool, cache, fake.click(foreign_click)) is .Handled
+            reply_is(fake, "This event is closed for RSVPs.")
+            assert Rsvp.list(foreign.id)?.is_empty()
+            sql.exec_script("UPDATE events SET status = 'ended' WHERE id = ${saved.id}")?
+            assert rally_handle(fake, pool, cache, fake.click(no)) is .Handled
+            reply_is(fake, "This event is closed for RSVPs.")
+            let _ = Event.cancel(home(), saved.id)?
+            assert rally_handle(fake, pool, cache, fake.click(no)) is .Handled
+            reply_is(fake, "This event is closed for RSVPs.")
+            assert requests_to(fake, "PATCH /channels/100/messages/300") == 4
+            assert requests_to(fake, "PATCH /channels/101/messages/400") == 4
+        }
+        db.destroy()?
+      }
+    }
+}
+
+test "Manage Edit Cancel and Calendar use the saved server and current permissions" {
+    provide { std.sys.Host, std.Log.Null } {
+      provide { discord.Live, Timezones.Listed(["UTC"]) } {
+        let db = migrated()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        let fake = discord.Fake.new()?
+        defer fake.close()
+        let cache = RetryCache.new()
+        defer cache.close()
+        let patient = fake.api().client()?
+        let bounded = fake.api().client(bounded_rest_config()) catch { e => { patient.close(); fail e } }
+        provide { sql.pg.Pooled(pool), DiscordActions.Live(move patient, move bounded) } {
+            let saved = fixture_event(home(), 501)?
+            let event = click_id(saved)
+            let manage = ComponentId.Manage { event }
+            let edit = ComponentId.Edit { event }
+            let cancel = ComponentId.Cancel { event }
+            let calendar = ComponentId.Calendar { event }
+            let refusal = "Only the creator or an admin can manage this event."
+            for id in [manage, edit, cancel] {
+                assert rally_handle(fake, pool, cache, fake.click(id)) is .Handled
+                reply_is(fake, refusal)
+            }
+            assert rally_handle(fake, pool, cache, set_actor(fake.click(manage), 501, 200)) is .Handled
+            reply_is(fake, "Manage this event:")
+            fake.allow([.Administrator])
+            assert rally_handle(fake, pool, cache, fake.click(manage)) is .Handled
+            reply_is(fake, "Manage this event:")
+            assert fake.reply().components.len() == 1
+            assert rally_handle(fake, pool, cache, fake.click(edit)) is .Handled
+            let .Some(modal) = fake.form() else { assert false; return }
+            check_event_form(modal)
+            let .Label { component: .TextInput(title), .. } = modal.components[0] else { assert false; return }
+            assert title.value == "Game night"
+            let unreadable = modal.clone()
+            let _ = unreadable.components.remove(1)?
+            assert rally_handle(fake, pool, cache, form_submission(fake, unreadable, "Board games", "tomorrow 9pm")) is .Invalid(.Outdated(_))
+            reply_is(fake, "Could not read the edit form. Try again.")
+            assert rally_handle(fake, pool, cache, set_actor(form_submission(fake, modal, "Other user's edit", "tomorrow 9pm"), 501, 200)) is .Handled
+            reply_is(fake, "Only the person who opened this form can submit it.")
+            fake.allow([])
+            assert rally_handle(fake, pool, cache, form_submission(fake, modal, "Admin lost permission", "tomorrow 9pm")) is .Handled
+            reply_is(fake, refusal)
+            fake.allow([.Administrator])
+            assert rally_handle(fake, pool, cache, form_submission(fake, modal, "Board games", "tomorrow 9pm")) is .Handled
+            reply_is(fake, "Event updated.")
+            let .Some(current) = Event.get(home(), saved.id)? else { assert false; return }
+            assert current.title == "Board games"
+            assert requests_to(fake, "PATCH /channels/100/messages/300") == 1
+            assert requests_to(fake, "PATCH /channels/101/messages/400") == 1
+            assert requests_to(fake, "POST /channels/101/messages") == 1
+            assert rally_handle(fake, pool, cache, fake.click(calendar)) is .Handled
+            assert fake.reply().ephemeral && fake.reply().files == ["rally-event-${saved.id}.ics"]
+            assert rally_handle(fake, pool, cache, calendar_menu(fake, saved.id, 500)) is .Handled
+            reply_is(fake, CALENDAR_NOT_AN_EVENT)
+            assert rally_handle(fake, pool, cache, calendar_menu(fake, saved.id, 1)) is .Handled
+            assert fake.reply().ephemeral && fake.reply().files == ["rally-event-${saved.id}.ics"]
+            let other = fixture_event(other_server())?
+            assert rally_handle(fake, pool, cache, fake.click(ComponentId.Manage { event: click_id(other) })) is .Handled
+            reply_is(fake, "This event no longer exists.")
+            assert rally_handle(fake, pool, cache, fake.click(ComponentId.Calendar { event: click_id(other) })) is .Handled
+            reply_is(fake, CALENDAR_NOT_AN_EVENT)
+            sql.exec_script("UPDATE events SET status = 'ended' WHERE id = ${saved.id}")?
+            assert rally_handle(fake, pool, cache, fake.click(calendar)) is .Handled
+            reply_is(fake, CALENDAR_ENDED)
+            assert rally_handle(fake, pool, cache, fake.click(edit)) is .Handled
+            reply_is(fake, "Only scheduled events can be edited.")
+            assert rally_handle(fake, pool, cache, form_submission(fake, modal, "Cannot edit now", "tomorrow 9pm")) is .Handled
+            reply_is(fake, EDIT_CLOSED)
+            fake.api().reply("PATCH /channels/101", .Json(r#"{"id":"101","type":11}"#))
+            assert rally_handle(fake, pool, cache, fake.click(cancel)) is .Handled
+            let .Some(final_event) = Event.get(home(), saved.id)? else { assert false; return }
+            assert final_event.status == .Cancelled
+            assert requests_to(fake, "PATCH /channels/100/messages/300") == 2
+            assert requests_to(fake, "PATCH /channels/101/messages/400") == 2
+            assert requests_to(fake, "POST /channels/101/messages") == 2
+            let archived = [r.body.clone() for r in fake.sent() if r.route == "PATCH /channels/101"]
+            assert archived == [r#"{"archived":true,"locked":true}"#] || archived == [r#"{"locked":true,"archived":true}"#]
+            assert rally_handle(fake, pool, cache, fake.click(cancel)) is .Handled
+            reply_is(fake, "This event is already cancelled.")
+            assert rally_handle(fake, pool, cache, fake.click(manage)) is .Handled
+            reply_is(fake, "This event is cancelled.")
+            assert rally_handle(fake, pool, cache, fake.click(calendar)) is .Handled
+            reply_is(fake, CALENDAR_CANCELLED)
+        }
+        db.destroy()?
+      }
+    }
+}

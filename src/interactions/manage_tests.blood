@@ -1,0 +1,61 @@
+namespace rally
+
+test "creator admin and others" {
+    let creator = discord.UserId.new(1)
+    let other = discord.UserId.new(2)
+    assert can_manage(creator, creator, .None)
+    assert can_manage(creator, other, .Some(discord.Permissions.of([.Administrator])))
+    assert !can_manage(creator, other, .Some(discord.Permissions.of([.ManageGuild])))
+    assert !can_manage(creator, other, .None)
+}
+
+test "formats durations" {
+    assert format_duration(90) == .Some("1h 30m")
+    assert format_duration(45) == .Some("45m")
+    assert format_duration(180) == .Some("3h")
+    assert format_duration(0) is .None
+}
+
+priv fn edit_now() -> std.time.Timestamp fails { std.Malformed } { std.time.parse_rfc3339("2026-06-30T12:00:00Z")? }
+
+priv fn edit_sample(zone: str, duration: Option<i32>) -> Event needs { std.sys.Fs } fails { std.Malformed, ZoneError } {
+    Event {
+        id: 1, guild_id: discord.GuildId.new(1), channel_id: discord.ChannelId.new(1),
+        message_id: .None, thread_id: .None, thread_controls_message_id: .None, creator_id: discord.UserId.new(1),
+        title: "Game night", description: .Some("Bring snacks"), location: .Some("Lisbon"),
+        starts_at: std.time.parse_rfc3339("2026-07-01T19:30:00Z")?,
+        duration_minutes: duration, tz: Zone.load(zone)?, reminder_minutes: .None, status: .Scheduled,
+        reminded_at: .None, archived_at: .None, created_at: edit_now()?, updated_at: edit_now()?,
+    }
+}
+
+test "prefill uses event timezone and round trips" {
+    provide { std.sys.Host } {
+        let event = edit_sample("Europe/Lisbon", .Some(90))?
+        let form = edit_prefill(event)
+        assert form.when == "2026-07-01 20:30" && form.duration == .Some("1h 30m")
+        let parsed = parse_edit_details(form, event.tz, event.starts_at, edit_now()?)?
+        assert parsed.starts_at == event.starts_at && parsed.duration_minutes == event.duration_minutes
+        assert parsed.title == event.title && parsed.location == event.location && parsed.description == event.description
+    }
+}
+
+test "title only edit preserves start time with seconds" {
+    provide { std.sys.Host } {
+        let event = edit_sample("Europe/Lisbon", .Some(90))?
+        event.starts_at = std.time.parse_rfc3339("2026-07-01T19:30:42Z")?
+        let form = edit_prefill(event)
+        form.title = "Board games"
+        let parsed = parse_edit_details(form, event.tz, event.starts_at, edit_now()?)?
+        assert parsed.title == "Board games" && parsed.starts_at == event.starts_at
+        form.when = "2026-07-01 20:31"
+        let changed = parse_edit_details(form, event.tz, event.starts_at, edit_now()?)?
+        assert changed.starts_at == std.time.parse_rfc3339("2026-07-01T19:31:00Z")?
+    }
+}
+
+test "prefill without duration is empty" {
+    provide { std.sys.Host } {
+        assert edit_prefill(edit_sample("UTC", .None)?).duration is .None
+    }
+}

@@ -1,0 +1,79 @@
+/// Formatting and length limits for `/events` output.
+namespace rally
+
+fn upcoming(title: str) -> UpcomingEvent needs { std.sys.Fs } fails { ZoneError } {
+    let time = std.time.Timestamp { ns: 1_800_000_000 * 1_000_000_000 }
+    UpcomingEvent {
+        event: Event {
+            id: 1,
+            guild_id: discord.GuildId.new(12),
+            channel_id: discord.ChannelId.new(34),
+            message_id: .Some(discord.MessageId.new(56)),
+            thread_id: .None,
+            thread_controls_message_id: .None,
+            creator_id: discord.UserId.new(78),
+            title: title.clone(),
+            description: .None,
+            location: .None,
+            starts_at: time,
+            duration_minutes: .None,
+            tz: Zone.load("UTC")?,
+            reminder_minutes: .None,
+            status: .Scheduled,
+            reminded_at: .None,
+            archived_at: .None,
+            created_at: time,
+            updated_at: time,
+        },
+        going_count: 7,
+    }
+}
+
+test "formats_each_event_on_one_line" {
+    provide { std.sys.Host } {
+        let raid = "**Raid** <t:1800000000:R> · ✅ 7 · [Open](https://discord.com/channels/12/34/56)"
+        let second = "**Test** <t:1800000000:R> · ✅ 7 · [Open](https://discord.com/channels/12/34/56)"
+        assert format_events([upcoming("Raid")?, upcoming("Test")?]) == "$raid\n$second"
+    }
+}
+
+test "keeps_title_text_in_one_bold_span" {
+    provide { std.sys.Host } {
+        let line = event_line(upcoming("Raid *night*\nnow")?) ?? ""
+        assert line.starts_with(r"**Raid \*night\* now** ")
+    }
+}
+
+test "truncates_titles_at_eighty_characters" {
+    provide { std.sys.Host } {
+        let title = ""
+        for _ in 0..81 { title.push("🗺") }
+        let line = event_line(upcoming(title)?) ?? ""
+        assert line.starts_with("**${title[0..80 * "🗺".len()]}** ")
+    }
+}
+
+test "reports_an_empty_list" {
+    assert format_events([]) == "No upcoming events."
+}
+
+test "stops_at_the_length_limit_without_cutting_a_line" {
+    provide { std.sys.Host } {
+        let title = ""
+        for _ in 0..80 { title.push("🗺") }
+        let line = event_line(upcoming(title)?) ?? ""
+        let events: Vec<UpcomingEvent> = []
+        for _ in 0..10 { events.push(upcoming(title)?) }
+        let reply = format_events(events)
+        assert utf16_length(reply) < 2000
+        assert utf16_length(reply) + 1 + utf16_length(line) >= 2000
+        for actual in reply.lines() { assert actual == line }
+    }
+}
+
+test "every special character of a title is escaped, and a CRLF gives two spaces" {
+    provide { std.sys.Host } {
+        let line = event_line(upcoming("\\*_~`|[]<>\r\n#@")?) ?? ""
+        assert line.starts_with("**\\\\\\*\\_\\~\\`\\|\\[\\]\\<>  #@** ")
+    }
+}

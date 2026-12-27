@@ -1,0 +1,70 @@
+namespace rally
+
+fn seed() needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("DISCORD_TOKEN", "token")
+    std.sys.Env.Test.set("DATABASE_URL", "postgres://localhost/rally")
+}
+
+fn error_message() -> str needs { std.sys.Env } {
+    try {
+        let _ = Config.from_env()?
+        ""
+    } catch {
+        ConfigError.Missing { name } => ConfigError.Missing { name }.message(),
+        ConfigError.NonUnicode { name } => ConfigError.NonUnicode { name }.message(),
+        ConfigError.Invalid { name, expected } => ConfigError.Invalid { name, expected }.message(),
+    }
+}
+
+test "defaults apply when only the required variables are set" {
+    provide { std.sys.Env.Test } {
+        seed()
+        let config = Config.from_env()?
+        assert config.health_port == 8080
+        assert config.log_level == .Info
+    }
+}
+
+test "the token is required first" {
+    provide { std.sys.Env.Test } {
+        assert error_message() == "DISCORD_TOKEN is required and must not be empty"
+    }
+}
+
+test "a blank required variable is missing" {
+    provide { std.sys.Env.Test } {
+        seed()
+        std.sys.Env.Test.set("DATABASE_URL", "  ")
+        assert error_message() == "DATABASE_URL is required and must not be empty"
+    }
+}
+
+test "a variable that isn't UTF-8 is refused" {
+    provide { std.sys.Env.Test } {
+        seed()
+        let bytes: Vec<u8> = [0xffu8]
+        std.sys.Env.Test.set_bytes("DISCORD_TOKEN", bytes)?
+        assert error_message() == "DISCORD_TOKEN must be valid UTF-8"
+    }
+}
+
+test "the health port is from 1 to 65535" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HEALTH_PORT", "65535")
+        assert health_port_from_env()? == 65535
+        for bad in ["", "0", "65536", "-1", " 80", "http", "99999999999999999999"] {
+            std.sys.Env.Test.set("HEALTH_PORT", bad)
+            assert (try health_port_from_env()) is .Err(_)
+        }
+    }
+}
+
+test "the log level is read from LOG_LEVEL" {
+    provide { std.sys.Env.Test } {
+        seed()
+        std.sys.Env.Test.set("LOG_LEVEL", "debug")
+        assert Config.from_env()?.log_level == .Debug
+        std.sys.Env.Test.set("LOG_LEVEL", "loud")
+        assert error_message() == "LOG_LEVEL must be trace, debug, info, warn or error"
+    }
+}

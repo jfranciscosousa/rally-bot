@@ -1,0 +1,79 @@
+namespace rally
+
+/// `pkg/log` supplies the JSONL format. This sink sends it to stdout, not stderr.
+priv layer JsonStdout(min: std.log.Level): std.Log needs { std.sys.Clock, std.sys.Stdio } {
+    let output: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+    let dropped: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+
+    fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= min.severity() }
+
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let line = log.format_jsonl(log.OwnedRecord {
+            kind: .Event, level, target: target.clone(), ts_ns: std.sys.Clock.wall().ns, ctx,
+            msg: msg.clone(), fields: log.own_fields(fields), parent_id: .None, duration_ns: 0, status: .Unset,
+        })
+        output.with { mut _guard =>
+            std.sys.Stdio.write_out_no_sigpipe(line) catch {
+                std.sys.IoError { .. } => { let _ = dropped.fetch_add(1, .Relaxed) },
+            }
+        }
+    }
+
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str,
+        _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+}
+
+priv layer RallyObserver: discord.Observer needs { std.Log } {
+    fn observe(notice: discord.Notice) {
+        let (level, msg): (std.log.Level, str) = match notice {
+            .Dispatched { outcome, .. } => match outcome {
+                .Unknown => (.Debug, "Unknown Discord interaction"),
+                .Invalid(why) => (.Warn, invalid_interaction(why)),
+                .Blocked(_) => (.Debug, "Discord interaction did not meet its rules"),
+                .Failed { .. } => (.Error, "Discord interaction handler failed"),
+                .Handled | .Ignored => (.Trace, "Discord event handled"),
+            },
+            .Waited { waited_ms, .. } => (.Warn, "Discord event waited $waited_ms ms for a handler"),
+            .Disconnected { shard, code, .. } => (.Warn, "Discord shard $shard disconnected (code ${code ?? 0})"),
+            .VoiceLost { guild, code, is_over, .. } => (.Warn, "Discord voice lost in server $guild (code ${code ?? 0}, ended: $is_over)"),
+            .Dropped { reason, .. } => (.Warn, "Discord gateway command dropped: $reason"),
+            .Registered(done) => (.Info, "Discord commands registered: ${done.changed.len()} changed, ${done.removed.len()} removed"),
+            .Retried { route, attempt, status } => (.Warn, "Retry $attempt on $route (HTTP $status)"),
+            .RateLimited { route, wait_ms } => (.Warn, "$route is rate limited for $wait_ms ms"),
+            .Resharded { shards } => (.Info, "Discord now uses $shards shards"),
+            .NotResharded { shards, .. } => (.Warn, "Could not move to $shards Discord shards"),
+            .Unreachable { events } => (.Warn, "Discord intents omit ${std.text.join(events, ", ")}"),
+            .WithoutText => (.Debug, "Discord message content intent is off"),
+            .Repeated { tries, handled, .. } => (.Debug, "Discord event repeated (attempt $tries, handled: $handled)"),
+            .GaveUp { tries, .. } => (.Error, "Discord event dropped after $tries attempts"),
+            .NotPublished { .. } => (.Error, "Could not publish Discord event to the store"),
+            .StoreFailed(_) => (.Error, "Discord store failed"),
+        }
+        std.Log.log(level, "discord", msg)
+    }
+}
+
+priv fn invalid_interaction(why: discord.Invalid) -> str {
+    match why {
+        .NotAMember(user) => "Discord user $user is not a member",
+        .Outdated(_) => "Discord interaction uses an unknown field or value",
+        .Refused(_) => "Discord interaction value was refused",
+        .Malformed(_) => "Discord sent a malformed interaction",
+    }
+}
+
+/// Discord can echo fields in an API rejection, or body fragments in a decode failure.
+pub fn discord_detail(error: discord.Error) -> str {
+    match error {
+        .Api(e) => "${e.route}: HTTP ${e.status}, Discord code ${e.code}",
+        .Decode { route, .. } => "Unexpected answer to $route",
+        .Network { sent, .. } => "Discord connection failed (request possibly sent: $sent)",
+        .Closed { code, .. } => "Discord closed the connection (code $code)",
+        .Store(_) => "Discord's shared store failed",
+        _ => "$error",
+    }
+}

@@ -1,0 +1,12 @@
+namespace rally
+
+test "snowflakes must be positive BIGINTs" {
+    assert encode_snowflake(5)? == 5
+    assert decode_snowflake(7)? == 7
+    assert encode_snowflake(std.i64.MAX.to_u64())? == std.i64.MAX
+    assert (try encode_snowflake(0)) is .Err(.InvalidSnowflake(0))
+    assert (try encode_snowflake(std.i64.MAX.to_u64() + 1)) is .Err(_)
+    assert (try encode_snowflake(std.u64.MAX)) is .Err(_)
+    assert (try decode_snowflake(0)) is .Err(.InvalidStoredSnowflake(0))
+    assert (try decode_snowflake(-1)) is .Err(_)
+}

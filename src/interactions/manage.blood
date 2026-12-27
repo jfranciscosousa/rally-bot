@@ -1,0 +1,183 @@
+namespace rally
+
+priv const NOT_ALLOWED: str = "Only the creator or an admin can manage this event."
+priv const EDIT_CLOSED: str = "This event can no longer be edited."
+
+pub fn can_manage(creator: discord.UserId, actor: discord.UserId, permissions: Option<discord.Permissions>) -> bool {
+    creator == actor || (permissions is .Some(p) && p.contains(.Administrator))
+}
+
+priv fn can_manage_event(ctx: discord.Context, event: Event) -> bool fails { discord.Error } {
+    let i = ctx.interaction()?
+    let permissions = if i.member is .Some(member) { member.permissions } else { Option<discord.Permissions>.None }
+    can_manage(event.creator_id, i.user.id, permissions)
+}
+
+priv fn authorize(ctx: discord.Context, id: i64) -> Option<Event>
+    needs { discord.Io, sql.Db, std.sys.Fs, std.Log } fails { discord.Error } {
+    let i = ctx.interaction()?
+    let .Some(guild) = i.guild_id else {
+        ctx.reply("Use this in a server.", ephemeral: true)?
+        return .None
+    }
+    let found = load_interaction_event(guild, id) catch {
+        EventLookupFailed {} => { ctx.reply("Could not load the event.", ephemeral: true)?; return .None },
+    }
+    let .Some(event) = found else {
+        ctx.reply("This event no longer exists.", ephemeral: true)?
+        return .None
+    }
+    if !can_manage_event(ctx, event)? {
+        ctx.reply(NOT_ALLOWED, ephemeral: true)?
+        return .None
+    }
+    .Some(move event)
+}
+
+pub fn handle_manage(ctx: discord.Context, id: i64)
+    needs { discord.Io, sql.Db, std.sys.Fs, std.Log } fails { discord.Error } {
+    let .Some(event) = authorize(ctx, id)? else { return }
+    if event.status == .Cancelled { return ctx.reply("This event is cancelled.", ephemeral: true)? }
+    ctx.reply(discord.MessageOptions {
+        content: "Manage this event:",
+        components: [.buttons([
+            discord.Button.new(.Primary, ComponentId.Edit { event: ButtonEvent { id } }, "Edit"),
+            discord.Button.new(.Danger, ComponentId.Cancel { event: ButtonEvent { id } }, "Cancel event"),
+        ])],
+    }, ephemeral: true)?
+}
+
+pub fn format_duration(minutes: i32) -> Option<str> {
+    if minutes <= 0 { .None } else { .Some(duration_text(minutes)) }
+}
+
+pub fn edit_prefill(event: Event) -> EventInput {
+    let offset = event.tz.rules.offset_at(event.starts_at.ns / 1_000_000_000).offset_secs.to_i64()
+    let local = std.time.Timestamp { ns: event.starts_at.ns.saturating_add(offset * 1_000_000_000) }
+    EventInput {
+        title: event.title.clone(), when: std.time.format_civil(std.time.utc(local), "%Y-%m-%d %H:%M"),
+        duration: if event.duration_minutes is .Some(minutes) { format_duration(minutes) } else { .None },
+        location: event.location.clone(), description: event.description.clone(),
+    }
+}
+
+pub fn parse_edit_details(input: EventInput, zone: Zone, opened_start: std.time.Timestamp, now: std.time.Timestamp)
+    -> EventDetails fails { TimeParseError } {
+    let details = parse_event_details(input, zone, now)?
+    let minute: i64 = 60_000_000_000
+    let rounded = opened_start.ns.saturating_sub((opened_start.ns % minute + minute) % minute)
+    if details.starts_at.ns == rounded { details.starts_at = opened_start }
+    details
+}
+
+pub fn handle_edit(ctx: discord.Context, id: i64)
+    needs { discord.Io, sql.Db, std.sys.Fs, std.sys.Clock, std.Log } fails { discord.Error } {
+    let .Some(event) = authorize(ctx, id)? else { return }
+    if event.status != .Scheduled { return ctx.reply("Only scheduled events can be edited.", ephemeral: true)? }
+    EventForm.open(ctx, .Edit { guild: event.guild_id, id, starts_at: event.starts_at }, edit_prefill(event))?
+}
+
+pub fn submit_edit(ctx: discord.Context, guild: discord.GuildId, id: i64, starts_at: std.time.Timestamp, input: EventInput)
+    needs { discord.Io, sql.Db, DiscordActions, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.Log } fails { discord.Error } {
+    let found = load_interaction_event(guild, id) catch {
+        EventLookupFailed {} => return reply_to_edit(ctx, "Could not update the event.")?,
+    }
+    let .Some(current) = found else { return reply_to_edit(ctx, EDIT_CLOSED)? }
+    if !can_manage_event(ctx, current)? { return reply_to_edit(ctx, NOT_ALLOWED)? }
+    if current.status != .Scheduled { return reply_to_edit(ctx, EDIT_CLOSED)? }
+    let details = parse_edit_details(input, current.tz, starts_at, std.sys.Clock.wall()) catch {
+        e => {
+            std.Log.debug("Invalid details for event $id: ${e.message()}")
+            return reply_to_edit(ctx, e.message())?
+        },
+    }
+    ctx.defer_reply(ephemeral: true) catch {
+        e => {
+            std.Log.error("Could not defer edit response for event $id: ${discord_detail(e)}")
+            return reply_to_edit(ctx, "Could not update the event. Try again.")?
+        },
+    }
+    let edited = Event.edit(guild, id, details) catch {
+        DbError.InvalidSnowflake(value) => return edit_failed(ctx, id, "Invalid Discord ID $value")?,
+        DbError.InvalidStoredSnowflake(value) => return edit_failed(ctx, id, "Invalid stored Discord ID $value")?,
+        ZoneError.Unknown(_) => return edit_failed(ctx, id, "Unknown stored timezone")?,
+        e => return edit_failed(ctx, id, "$e")?,
+    }
+    let .Some(event) = edited else { return finish_edit_response(ctx, EDIT_CLOSED)? }
+    let updated = refresh_after_interaction(id)
+    let notified = if event.starts_at != current.starts_at && event.thread_id is .Some(thread) {
+        let seconds = event.starts_at.ns / 1_000_000_000
+        send_thread_notice(thread, id, "🕐 Time changed: <t:$seconds:F>")
+    } else { true }
+    let text = if updated && notified { "Event updated." } else { "Event updated, but I could not update all Discord messages." }
+    finish_edit_response(ctx, text)?
+}
+
+priv fn edit_failed(ctx: discord.Context, id: i64, detail: str) needs { discord.Io, std.Log } fails { discord.Error } {
+    std.Log.error("Could not edit event $id: $detail")
+    finish_edit_response(ctx, "Could not update the event.")?
+}
+
+priv fn reply_to_edit(ctx: discord.Context, text: str) needs { discord.Io, std.Log } fails { discord.Error } {
+    ctx.reply(text, ephemeral: true) catch {
+        e => {
+            std.Log.warn("Could not reply to edit form: ${discord_detail(e)}")
+            finish_edit_response(ctx, text)?
+        },
+    }
+}
+
+priv fn finish_edit_response(ctx: discord.Context, text: str) needs { discord.Io, std.Log } fails { discord.Error } {
+    try {
+        let _ = ctx.api().edit_response(ctx.interaction()?, discord.MessageEdit { content: .Some(text.clone()) })?
+    } catch {
+        e => {
+            std.Log.warn("Could not edit the form response: ${discord_detail(e)}")
+            let _ = ctx.api().create_followup(ctx.interaction()?, discord.MessageOptions { content: text.clone(), ephemeral: true })?
+        },
+    }
+}
+
+priv fn send_thread_notice(thread: discord.ChannelId, id: i64, text: str) -> bool needs { DiscordActions, std.Log } {
+    try { let _ = DiscordActions.post_message(thread, discord.MessageOptions { content: text.clone() }, .None)?; true } catch {
+        e => { std.Log.warn("Could not notify thread $thread for event $id: $e"); false },
+    }
+}
+
+pub fn handle_cancel(ctx: discord.Context, id: i64)
+    needs { discord.Io, sql.Db, DiscordActions, std.sys.Fs, std.tasks.Tasks, std.Log } fails { discord.Error } {
+    ctx.defer_update()?
+    let .Some(event) = authorize(ctx, id)? else { return }
+    let cancelled = Event.cancel(event.guild_id, id) catch {
+        DbError.InvalidSnowflake(value) => return cancel_failed(ctx, id, "Invalid Discord ID $value")?,
+        DbError.InvalidStoredSnowflake(value) => return cancel_failed(ctx, id, "Invalid stored Discord ID $value")?,
+        ZoneError.Unknown(_) => return cancel_failed(ctx, id, "Unknown stored timezone")?,
+        e => return cancel_failed(ctx, id, "$e")?,
+    }
+    let .Some(saved) = cancelled else { return ctx.reply("This event is already cancelled.", ephemeral: true)? }
+    ctx.edit_reply(discord.MessageEdit { content: .Some("Event cancelled."), components: .Some([]) }) catch {
+        e => {
+            std.Log.warn("Could not update Manage menu for event $id: ${discord_detail(e)}")
+            ctx.reply("Event cancelled, but I could not update the Manage menu.", ephemeral: true) catch {
+                error => std.Log.warn("Could not reply to Cancel for event $id: ${discord_detail(error)}"),
+            }
+        },
+    }
+    let updated = refresh_after_interaction(id)
+    let thread_ok = if saved.thread_id is .Some(thread) {
+        let notified = send_thread_notice(thread, id, "❌ This event was cancelled.")
+        let archived = try {
+            let _ = ctx.api().edit_channel(thread, discord.ChannelEdit { archived: .Some(true), locked: .Some(true) })?
+            true
+        } catch { e => { std.Log.warn("Could not archive and lock event $id thread $thread: ${discord_detail(e)}"); false } }
+        notified && archived
+    } else { true }
+    if !updated || !thread_ok {
+        ctx.reply("Event cancelled, but I could not update the event message or thread.", ephemeral: true)?
+    }
+}
+
+priv fn cancel_failed(ctx: discord.Context, id: i64, detail: str) needs { discord.Io, std.Log } fails { discord.Error } {
+    std.Log.error("Could not cancel event $id: $detail")
+    ctx.reply("Could not cancel the event.", ephemeral: true)?
+}

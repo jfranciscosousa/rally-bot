@@ -1,0 +1,26 @@
+namespace rally
+
+test "logs and Discord notices use filtered JSON lines on stdout" {
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        provide { JsonStdout(.Warn), RallyObserver } {
+            std.Log.info("Below threshold")
+            std.Log.error("First line\nSecond line")
+            discord.Observer.observe(.Disconnected { shard: 2, code: .Some(1006), reason: "Do not log untrusted text" })
+        }
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        let lines = std.sys.Stdio.Capture.stdout_text()?.split("\n")
+        assert lines.len() == 3 && lines[2].is_empty()
+        let first = std.json.Value.parse(lines[0])?.encode()
+        let second = std.json.Value.parse(lines[1])?.encode()
+        assert first.contains("First line\\nSecond line") && !first.contains("Below threshold")
+        assert second.contains("Discord shard 2 disconnected (code 1006)") && !second.contains("Do not log untrusted text")
+    }
+}
+
+test "Discord API logs omit messages and fields echoed by Discord" {
+    let detail = discord_detail(.Api(discord.ApiError {
+        route: "POST /channels/1/messages", code: 50035, status: 400,
+        message: "May contain event text", details: "May contain fields",
+    }))
+    assert detail == "POST /channels/1/messages: HTTP 400, Discord code 50035"
+}

@@ -1,0 +1,128 @@
+/// The form shared by creation, retry, and edit.
+namespace rally
+
+pub struct EventInput {
+    pub title: str = "",
+    pub when: str = "",
+    pub duration: Option<str> = .None,
+    pub location: Option<str> = .None,
+    pub description: Option<str> = .None,
+}
+
+pub struct CreateOptions {
+    pub guild: discord.GuildId,
+    pub channel: discord.ChannelId,
+    pub zone: str,
+    pub reminder: Option<i32>,
+}
+
+pub enum FormTarget {
+    Create(CreateOptions),
+    Edit { guild: discord.GuildId, id: i64, starts_at: std.time.Timestamp },
+}
+
+pub struct FormState {
+    pub owner: discord.UserId,
+    pub expires: u64,
+    pub target: FormTarget,
+}
+
+pub const FORM_TTL_SECONDS: u64 = 900
+
+@derive(discord.Modals)
+pub enum EventForm {
+    @discord.Modals(name: "event", title: "Event", guild_only)
+    Event {
+        @discord.Modals(state)
+        state: FormState,
+        /// Title
+        @discord.Modals(max_length: 100)
+        title: str,
+        /// When
+        @discord.Modals(placeholder: "friday 8pm")
+        when: str,
+        /// Duration
+        @discord.Modals(placeholder: "3h")
+        duration: Option<str>,
+        /// Location
+        @discord.Modals(max_length: 1024)
+        location: Option<str>,
+        /// Description
+        @discord.Modals(paragraph)
+        description: Option<str>,
+    },
+}
+
+pub fn EventForm.open(ctx: discord.Context, target: FormTarget, input: EventInput)
+    needs { discord.Io, std.sys.Clock } fails { discord.Error } {
+    let state = FormState { owner: ctx.user()?.id, expires: form_seconds() + FORM_TTL_SECONDS, target: target.clone() }
+    ctx.show_modal(EventForm.Event {
+        state, title: input.title.clone(), when: input.when.clone(), duration: input.duration.clone(),
+        location: input.location.clone(), description: input.description.clone(),
+    })?
+}
+
+pub fn form_seconds() -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+}
+
+/// The five fixed-width words use 54 characters. An empty zone suffix identifies an edit.
+impl discord.InCustomId for FormState {
+    fn to_part(state: Self) -> str {
+        let (guild, id, extra, zone) = match state.target {
+            .Create(c) => (c.guild, c.channel.get(), (c.reminder.map { move m => m.to_i64() } ?? std.i64.MIN), c.zone.clone()),
+            .Edit { guild, id, starts_at } => (guild, id.to_u64(), starts_at.ns, ""),
+        }
+        let bytes = std.bytes.Bytes.with_capacity(40)
+        bytes.push_u64_le(state.owner.get())
+        bytes.push_u64_le(state.expires)
+        bytes.push_u64_le(guild.get())
+        bytes.push_u64_le(id)
+        bytes.push_u64_le(extra.to_u64())
+        "${std.enc.base64_str(bytes.view_range(0, 40), .UrlNoPad)}$zone"
+    }
+
+    fn from_part(move text: str) -> Option<Self> {
+        if text.len() < 54 { return .None }
+        let raw = std.bytes.of_str(text)
+        let bytes = std.enc.base64_decode_vec_with(raw[0..54], .UrlNoPad, .Strict) catch {
+            std.Malformed { .. } => return .None,
+        }
+        if bytes.len() != 40 { return .None }
+        let owner = discord.UserId.new(std.bytes.load_u64_le(bytes, 0))
+        let expires = std.bytes.load_u64_le(bytes, 8)
+        let guild = discord.GuildId.new(std.bytes.load_u64_le(bytes, 16))
+        let id = std.bytes.load_u64_le(bytes, 24)
+        let extra = std.bytes.load_i64_le(bytes, 32)
+        if owner.get() == 0 || guild.get() == 0 || id == 0 { return .None }
+        let zone = std.bytes.to_str(raw[54..text.len()]) catch {
+            std.Malformed { .. } => return .None,
+        }
+        let target = if text.len() == 54 {
+            if id > std.i64.MAX.to_u64() { return .None }
+            FormTarget.Edit { guild, id: id.to_i64(), starts_at: std.time.Timestamp { ns: extra } }
+        } else {
+            let reminder: Option<i32> = if extra == std.i64.MIN { .None } else {
+                if extra < std.i32.MIN.to_i64() || extra > std.i32.MAX.to_i64() { return .None }
+                .Some(extra.to_i32())
+            }
+            FormTarget.Create(CreateOptions { guild, channel: discord.ChannelId.new(id), zone: move zone, reminder })
+        }
+        .Some(FormState { owner, expires, target })
+    }
+}
+
+pub fn parse_event_details(input: EventInput, zone: Zone, now: std.time.Timestamp) -> EventDetails fails { TimeParseError } {
+    let starts_at = parse_when(input.when, zone, now)?
+    let duration_minutes = parse_duration(trim_input(input.duration))?
+    EventDetails {
+        title: trim_input(.Some(input.title.clone())) ?? "Event",
+        starts_at, duration_minutes, location: trim_input(input.location), description: trim_input(input.description),
+    }
+}
+
+priv fn trim_input(value: Option<str>) -> Option<str> {
+    let .Some(s) = value else { return .None }
+    let trimmed = trim_unicode(s)
+    if trimmed.is_empty() { .None } else { .Some(move trimmed) }
+}
