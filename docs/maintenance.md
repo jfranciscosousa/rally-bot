@@ -1,6 +1,8 @@
 # Maintenance
 
-- CI builds and tests the image on pull requests and pushes to `master`. On `master`, the publish job loads the tested image after `checks` and `image` pass. It does not rebuild the image. Coolify deploys it automatically. Rally applies migrations at startup.
+- CI builds and tests the image on pull requests and pushes to `master`. On `master`, the publish job loads the tested image after `checks` and `image` pass. It does not rebuild the image. The `deploy` job then pins the published digest in Coolify and starts the rollout. Rally applies migrations at startup.
+- `scripts/deploy-coolify.sh` uses the Coolify 4.7.13 API. Read the API changes before you upgrade Coolify. The token is the `COOLIFY_API_TOKEN` secret in the GitHub `production` environment. It needs `read`, `write`, and `deploy`.
+- If the `deploy` job fails, read the deployment in Coolify before you run the job again. A failed rollout can leave the new digest pinned. To roll back, revert the commit on `master`.
 - CI and local development use PostgreSQL 18, the production version.
 - Keep the container `--pids-limit` at `1024` or higher. Blood needs task-pool carrier threads for `with_timeout`; a low limit makes health and timed Discord operations fail. `/health` reports `tasks:false` and logs the width and carrier limit when this happens.
 - The Dockerfile pins `debian:bookworm-slim` by digest for the builder and the runtime. Update both together. Blood is pinned by version and SHA-256 in the Dockerfile, CI, `mise.toml`, and `package.blood`.
