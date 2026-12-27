@@ -48,7 +48,7 @@ pub fn ComponentId.parse(custom_id: str) -> Option<ComponentId> {
     }
 }
 
-/// Only ASCII digits, so no sign or space. Leading zeros are read, as the Rust parser did.
+/// Only ASCII digits. Leading zeros are allowed.
 priv fn decimal(text: str) -> Option<u64> {
     if text.is_empty() { return .None }
     for i in 0..text.len() {

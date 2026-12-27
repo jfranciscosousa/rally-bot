@@ -1,4 +1,4 @@
-/// The connection pool, with the limits of the Rust `PgPoolOptions` (SQLx defaults, 5 connections).
+/// Connection pool settings and database URL handling.
 namespace rally
 
 /// `database_url` can hold a password, so never print it. `PG*` variables and `.pgpass` are not read.

@@ -1,6 +1,5 @@
-/// Startup migrations. Blood cannot embed files, so this repeats `migrations/*.sql` byte for byte;
-/// a test compares them. `sql.migrate` stores a checksum of each script, so never edit one that
-/// has shipped.
+/// Startup migrations. `sql.migrate` stores a checksum of each script. Never edit a migration
+/// that has shipped, not even its whitespace.
 namespace rally
 
 pub fn migrations() -> Vec<sql.Migration> {
@@ -56,8 +55,7 @@ CREATE TABLE rsvps (
 /// Any fixed number that only Rally's migrator locks.
 priv const MIGRATION_LOCK: i64 = 7_242_559
 
-/// Baselines a database that SQLx migrated, then applies the pending migrations. An advisory lock
-/// lets two starting instances take turns, as SQLx did. Needs a second pool connection.
+/// An advisory lock serializes startup migrations. The migration calls need a second pool connection.
 pub fn migrate_database() -> u64 needs { sql.Db } fails { sql.Error, BaselineError } {
     sql.tx(|mut lock: sql.Tx| -> u64 {
         let _ = lock.exec(sql"SELECT pg_advisory_xact_lock($MIGRATION_LOCK)")?

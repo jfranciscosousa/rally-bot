@@ -1,5 +1,4 @@
-/// The Discord requests that the scheduler makes (`DiscordActions` in `src/scheduler.rs`), as a
-/// service, so that tests can replace Discord. `DiscordActions.Live` makes the real ones.
+/// The scheduler's Discord requests. Tests can replace the live service.
 namespace rally
 
 /// Discord's JSON error code for "a thread already exists for this message".

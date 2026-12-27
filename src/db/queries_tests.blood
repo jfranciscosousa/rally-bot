@@ -1,5 +1,4 @@
-/// The tests of `src/db/tests.rs`, one to one, then tests of locks and transactions.
-/// `snowflake_bounds` is in `ids_tests.blood`.
+/// PostgreSQL query, locking, and transaction tests.
 namespace rally
 
 fn guild() -> discord.GuildId { discord.GuildId.new(1) }
@@ -461,7 +460,7 @@ test "the pool replaces connections that Postgres closed" {
     }
 }
 
-test "the pool has the limits of the Rust pool" {
+test "the pool has the configured size and time limits" {
     let config = database_pool_config("postgres://user:secret@db.example/rally")?
     assert config.max_size == 5
     assert config.acquire_timeout_ms == 30_000

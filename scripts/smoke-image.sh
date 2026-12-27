@@ -124,16 +124,8 @@ expect_failure 'Wrong PostgreSQL password' 'password authentication failed' "$fa
 
 assert_migrations() {
     sql -d "$1" -c 'SELECT version, name, checksum FROM schema_migrations ORDER BY version' > "$scratch/actual"
-    diff -u "$scratch/migrations" "$scratch/actual"
+    diff -u "$root/scripts/fixtures/migration-checksums.txt" "$scratch/actual"
 }
-
-for file in "$root"/migrations/*.sql; do
-    name=${file##*/}
-    name=${name%.sql}
-    version=${name%%_*}
-    checksum=$(sha256sum < "$file")
-    printf '%d|%s|%s\n' "$((10#$version))" "${name#*_}" "${checksum%% *}"
-done > "$scratch/migrations"
 
 # A deliberately malformed token must reach Discord token validation, not a database or bind error.
 refused="^The bot stopped: DISCORD_TOKEN isn't a bot token\."

@@ -1,5 +1,4 @@
-/// The tests of `src/commands/events.rs`, one to one. The command tests are in
-/// `commands_tests.blood` and `run_tests.blood`.
+/// Formatting and length limits for `/events` output.
 namespace rally
 
 fn upcoming(title: str) -> UpcomingEvent needs { std.sys.Fs } fails { ZoneError } {

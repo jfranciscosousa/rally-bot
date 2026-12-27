@@ -1,6 +1,4 @@
-/// One-time switch from SQLx to `sql.migrate`. Delete this file and its call after production has
-/// switched. It never changes `_sqlx_migrations` or an existing table, so the Rust image can still
-/// start on the database.
+/// Records the SQLx schema in `sql.migrate` without changing the existing tables.
 namespace rally
 
 @derive(Copy, Eq, Show)

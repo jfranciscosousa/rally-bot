@@ -1,4 +1,4 @@
-/// Event posts: the embed and the buttons (`src/render.rs`). No Discord requests or database calls.
+/// Event posts: the embed and the buttons. No Discord requests or database calls.
 namespace rally
 
 /// Discord's limit for all the text of an embed.

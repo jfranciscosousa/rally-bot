@@ -3,7 +3,4 @@
 !package.blood
 !package.lock
 !src
-src/**/*.rs
-src/**/*.html
-src/**/*.svg
 src/**/*_tests.blood

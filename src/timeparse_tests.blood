@@ -141,7 +141,7 @@ test "durations" {
     assert (try parse_duration(.Some("garbage"))) == .Err(.InvalidDuration)
 }
 
-test "error messages match the Rust text" {
+test "parse errors give the expected messages" {
     let cases: Vec<(TimeParseError, str)> = [
         (.InvalidWhen, "Enter a date and time, such as 'friday 8pm' or '2026-12-20 21:00'"),
         (.NonexistentLocalTime, "This local time does not exist due to a clock change"),
@@ -155,8 +155,8 @@ test "error messages match the Rust text" {
     }
 }
 
-test "every recorded Rust result for dates matches" {
-    // Recorded from the Rust parser with now = 2026-12-09T12:00:00Z.
+test "dates parse against a fixed reference instant" {
+    // Reference instant: 2026-12-09T12:00:00Z.
     let cases: Vec<(str, str, Result<str, TimeParseError>)> = [
         ("2026-12-20 21:00", "Europe/Lisbon", .Ok("2026-12-20T21:00:00Z")),
         (" 2026-12-20 21:00 ", "Europe/Lisbon", .Ok("2026-12-20T21:00:00Z")),
@@ -294,7 +294,7 @@ test "every recorded Rust result for dates matches" {
     }
 }
 
-test "every recorded Rust result for durations matches" {
+test "duration examples return the expected minutes or errors" {
     let cases: Vec<(Option<str>, Result<Option<i32>, TimeParseError>)> = [
         (.Some("2h"), .Ok(.Some(120))),
         (.Some("90m"), .Ok(.Some(90))),
@@ -359,8 +359,7 @@ test "every recorded Rust result for durations matches" {
     }
 }
 
-// The next results look wrong, but the Rust parser gave them too.
-test "odd Rust results are kept" {
+test "date grammar regression cases keep their results" {
     let cases: Vec<(str, str)> = [
         // After a date, `12am` is noon and `12pm` is the next midnight.
         ("tomorrow 12am", "2026-12-10T12:00:00Z"),

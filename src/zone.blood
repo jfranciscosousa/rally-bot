@@ -1,7 +1,7 @@
-/// IANA timezones. Instants are `std.time.Timestamp` (UTC, nanoseconds): the Rust `DateTime<Utc>`.
+/// IANA timezones. Instants are `std.time.Timestamp` values in UTC nanoseconds.
 namespace rally
 
-/// A named IANA timezone with its rules: the Rust `chrono_tz::Tz`.
+/// A named IANA timezone with its rules.
 /// Store `name` in Postgres, and use `rules` for conversions.
 pub struct Zone {
     pub name: str,
@@ -15,7 +15,6 @@ pub enum ZoneError {
 }
 
 /// Loads a zone such as `Europe/Lisbon` from `/usr/share/zoneinfo`. The names are case-sensitive.
-/// For a stored name, this failure is the Rust `InvalidStoredTimezone`.
 pub fn Zone.load(name: str) -> Zone needs { std.sys.Fs } fails { ZoneError } {
     let rules = time.load_system(name) catch {
         time.TzError { .. } => fail .Unknown(name.clone()),

@@ -1,4 +1,4 @@
-/// **Add to calendar**: the reply, the `.ics` file and the Google Calendar link (`src/calendar.rs`).
+/// **Add to calendar**: the reply, the `.ics` file and the Google Calendar link.
 /// No Discord requests or database calls.
 namespace rally
 
@@ -113,7 +113,7 @@ priv fn calendar_date(t: std.time.Timestamp) -> str {
     std.time.format_civil(std.time.utc(t), "%Y%m%dT%H%M%SZ")
 }
 
-/// `application/x-www-form-urlencoded`, as the Rust `url` crate writes it.
+/// Encode the bytes of a query parameter as `application/x-www-form-urlencoded`.
 priv fn push_form_encoded(mut out: str, text: str) {
     let hex = "0123456789ABCDEF"
     for i in 0..text.len() {

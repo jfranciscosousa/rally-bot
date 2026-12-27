@@ -190,10 +190,7 @@ test "refuses incomplete posts and times past the last instant" {
     assert calendar_end(late) == .None
 }
 
-// The values below are what `src/calendar.rs` produces for the same events (recorded with
-// serenity 0.12.5 and url 2.5).
-
-test "the ics file and the Google link match the Rust bytes" {
+test "the ics file and the Google link preserve exact escaping" {
     let event = calendar_event()
     let link = "https://discord.com/channels/1/2/3"
     let end = after_minutes(event.starts_at, 90)
@@ -212,14 +209,9 @@ test "the ics file and the Google link match the Rust bytes" {
     assert google_calendar_url(event, end, link) == .Some(std.json.decode<str>(r##""https://calendar.google.com/calendar/render?action=TEMPLATE&text=a%2Bb+c&dates=20270314T063000Z%2F20270314T080000Z&details=https%3A%2F%2Fdiscord.com%2Fchannels%2F1%2F2%2F3""##)?)
 }
 
-// The answers go through `ctx` after an ephemeral defer, as the handler sends them. The bodies
-// differ from serenity's only in these defaults, which change nothing on a new "thinking…" answer:
-// - discord.blood writes empty `components` and `attachments` lists, where serenity leaves them out.
-// - It writes the new attachment's `id` as "0" (a snowflake text) instead of the number 0, and
-//   leaves out its `description: null`.
-// - It writes `allowed_mentions`; the content mentions nobody.
-
-test "calendar replies match the Rust JSON" {
+// A reply to a new deferred message can omit empty lists, the attachment description and
+// `allowed_mentions` when the text does not mention anyone. The attachment slot ID can be text.
+test "calendar replies send the expected deferred response payloads" {
     provide { discord.Live } {
         let event = calendar_event()
         assert_same_reply(export_reply(event, discord.ChannelId.new(2), discord.MessageId.new(3)), r##"{"attachments":[{"description":null,"filename":"rally-event-42.ics","id":0}],"components":[{"components":[{"disabled":false,"label":"Google Calendar","style":5,"type":2,"url":"https://calendar.google.com/calendar/render?action=TEMPLATE&text=Games+%26+pizza%2C+%F0%9F%8E%B2&dates=20270314T063000Z%2F20270314T080000Z&details=Bring+dice%3B+%0D%0Anot+cards%5Ctokens%0A%0Ahttps%3A%2F%2Fdiscord.com%2Fchannels%2F1%2F2%2F3&location=Room+%232"}],"type":1}],"content":"**Add to calendar** · <t:1805005800:F>\nOpen or import the attached `.ics` file in your calendar app.\nLater changes in Discord do not sync to your calendar.","embeds":[]}"##)?
@@ -242,7 +234,7 @@ priv fn send_calendar_reply(ctx: discord.Context, reply: discord.MessageOptions)
     ctx.reply(reply)?
 }
 
-priv fn assert_same_reply(reply: discord.MessageOptions, rust: str)
+priv fn assert_same_reply(reply: discord.MessageOptions, expected_json: str)
     needs { std.test.Asserts, discord.Io } fails { discord.Error, std.json.Bad } {
     let fake = discord.Fake.new()?
     defer fake.close()
@@ -254,8 +246,7 @@ priv fn assert_same_reply(reply: discord.MessageOptions, rust: str)
         .replace(r#","allowed_mentions":{"parse":["users"],"replied_user":true}"#, "")
         .replace(r#","components":[]"#, "")
     let got = plain_json(std.json.Value.parse(body)?)
-    // `plain_json` drops an empty `attachments` list; serenity's `description: null` goes here.
-    let expected = rust.replace(r#""description":null,"#, "")
+    let expected = expected_json.replace(r#""description":null,"#, "")
     let want = plain_json(std.json.Value.parse(expected)?)
     assert got == want
 }

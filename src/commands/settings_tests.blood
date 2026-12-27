@@ -1,5 +1,4 @@
-/// The tests of `src/commands/settings.rs`, one to one. The three timezone matching tests are in
-/// `timezones_tests.blood`, and the command tests are in `run_tests.blood`.
+/// Validation and permissions for `/settings`.
 namespace rally
 
 test "patch_from_options" {
@@ -63,7 +62,7 @@ test "settings_display" {
     }
 }
 
-test "the required permissions are those of the Rust invite link" {
+test "the required permissions match the invite link" {
     let required = discord.Permissions.of([
         .ViewChannel, .SendMessages, .EmbedLinks, .AttachFiles, .CreatePublicThreads, .SendMessagesInThreads,
         .ManageThreads,

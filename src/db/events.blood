@@ -1,4 +1,4 @@
-/// Queries on `events` (`src/db/events.rs`).
+/// Queries on `events`.
 namespace rally
 
 @derive(sql.Row)

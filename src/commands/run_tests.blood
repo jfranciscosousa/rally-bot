@@ -167,7 +167,7 @@ test "/settings names the missing permissions and changes nothing" {
             assert text == "⚠️ Rally is missing permissions in <#5>, so the events channel is **not changed**.\nMissing:\n• Attach Files\n• Manage Threads\nOpen the channel, choose **Edit Channel → Permissions**, allow these for Rally, then run `/settings` again."
             assert settings_rows()? == 0
 
-            // Without View Channel, only what is really missing is named, as in serenity.
+            // The warning must list only the permissions not granted.
             stub_server(fake, "500", ALL_REQUIRED, "0")
             stub_channel(fake, r#"[{"id":"200","type":0,"allow":"0","deny":"1024"}]"#)
             let text = run_as_admin(fake, pool, "/settings channel:5")?

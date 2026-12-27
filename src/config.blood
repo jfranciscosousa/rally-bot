@@ -5,7 +5,7 @@ pub const DEFAULT_HEALTH_PORT: u64 = 8080
 
 /// Everything Rally reads from the environment.
 pub struct Config {
-    /// Never print this. `discord.cli.run` reads `DISCORD_TOKEN` itself.
+    /// Never print this. `discord.cli.token` reads `DISCORD_TOKEN` itself.
     pub discord_token: std.Redacted<str>,
     /// A `postgres://` URL. It can hold a password, so never print it.
     pub database_url: std.Redacted<str>,

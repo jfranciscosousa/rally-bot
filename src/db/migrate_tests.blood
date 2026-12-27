@@ -1,17 +1,14 @@
 namespace rally
 
-test "the embedded migrations are the files in migrations/" {
+test "migration versions, names, and bytes match the pinned checksums" {
     provide { std.sys.Host } {
-        let files = ["0001_init.sql", "0002_thread_controls.sql", "0003_thread_starter.sql"]
-        let embedded = migrations()
-        assert std.sys.Fs.list("migrations")?.len() == files.len()
-        for i in 0..files.len() {
-            assert embedded[i].up == std.sys.Fs.read_text("migrations/${files[i]}")?
-        }
+        let expected = std.sys.Fs.read_text("scripts/fixtures/migration-checksums.txt")?.lines()
+        let actual = ["${m.version}|${m.name}|${sql.Migration.checksum(m.up)}" for m in migrations()]
+        assert actual == expected
     }
 }
 
-/// What the Rust image leaves: the schema, `_sqlx_migrations` as SQLx 0.9 creates it, and rows.
+/// Creates a database with existing data and a completed SQLx migration history.
 fn sqlx_database() needs { sql.Db } fails { sql.Error } {
     for migration in migrations() { sql.exec_script(migration.up)? }
     sql.exec_script("""
@@ -33,7 +30,7 @@ fn sqlx_database() needs { sql.Db } fails { sql.Error } {
         """)?
 }
 
-/// Every row of the Rust tables, and every column of the schema.
+/// Existing rows and schema columns that the baseline must preserve.
 fn snapshot() -> str needs { sql.Db } fails { sql.Error } {
     sql"""
         SELECT concat_ws(E'\n',

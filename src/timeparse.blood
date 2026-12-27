@@ -1,7 +1,4 @@
-/// Parsers for event start times and durations: the Rust `timeparse.rs`.
-///
-/// The Rust code used `interim` 0.2.3 (UK dialect) for dates and `humantime` 2.4.0 for durations.
-/// This file keeps their grammar, including its odd cases, so users get the same results.
+/// Parse event start times in UK English and durations in units such as hours and minutes.
 namespace rally
 
 const MAX_DURATION_MINUTES: u64 = 10_080
@@ -63,7 +60,7 @@ pub fn parse_duration(input: Option<str>) -> Option<i32> fails { TimeParseError 
     .Some(minutes.to_i64().to_i32())
 }
 
-/// The Unicode `White_Space` property, as Rust's `char::is_whitespace`.
+/// The Unicode `White_Space` property.
 priv fn is_space(c: u32) -> bool {
     (c >= 9 && c <= 13) || c == 32 || c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
 }
@@ -231,7 +228,7 @@ priv fn is_month_word(word: str) -> bool {
 
 @derive(Copy, Eq)
 priv enum Token {
-    /// At most four digits, as in the `interim` lexer.
+    /// At most four digits.
     Number { value: u64, start: u64, end: u64 },
     Word { start: u64, end: u64 },
     Dash,
@@ -537,7 +534,7 @@ priv fn parse_counted(mut c: Cursor, n: u64, word: str, direction: Direction) ->
     }
 }
 
-/// Tokens after `am` or `pm` are ignored, as in `interim`.
+/// Tokens after `am` or `pm` are ignored.
 priv fn parse_time_part(mut c: Cursor, started: Started) -> Option<TimeSpec> fails { TimeParseError } {
     let time = match started {
         .Colon(hour) => clock_time(mut c, hour)?,
@@ -697,7 +694,7 @@ priv fn month_name(word: str) -> Option<u64> {
 }
 
 priv fn time_unit(word: str) -> Option<Interval> {
-    // `interim` never matches a word of more than 16 bytes.
+    // No grammar keyword is longer than 16 bytes.
     if word.len() > 16 {
         return .None
     }
@@ -882,7 +879,7 @@ priv fn localize(wall: Wall, zone: Zone, now: std.time.Timestamp) -> std.time.Ti
     result
 }
 
-/// A duration as `humantime` adds it up.
+/// Accumulate a duration before conversion to whole minutes.
 @derive(Copy)
 priv struct Span {
     secs: u64 = 0,
@@ -956,7 +953,7 @@ priv struct Fraction {
 /// Parses `1h 30m`, `1.5 hours` and so on. `text` is trimmed and not empty.
 priv fn sum_duration(text: str) -> Span fails { TimeParseError } {
     let total = Span {}
-    // `humantime` accepts a bare zero.
+    // Zero does not need a unit.
     if text == "0" {
         return total
     }

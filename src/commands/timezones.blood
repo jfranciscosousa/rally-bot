@@ -17,7 +17,7 @@ pub layer Timezones.Listed(names: Vec<str>): Timezones {
     fn contains(name: str) -> bool { names.contains(name) }
 }
 
-/// The names of the zones under `dir`, in byte order, like `chrono_tz::TZ_VARIANTS`.
+/// The names of the zones under `dir`, sorted by byte.
 pub fn list_timezone_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let names: Vec<str> = []
     add_zone_names(dir, "", mut names)?

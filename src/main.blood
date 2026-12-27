@@ -1,8 +1,6 @@
 /// Startup.
 namespace rally
 
-/// Every `provide` is here, because Blood allows layers only in `main` and tests.
-///
 /// Migrates the database, checks tzdata, then runs the bot, web server, and scheduler.
 pub fn main() -> u8 {
     provide { std.sys.Host } {

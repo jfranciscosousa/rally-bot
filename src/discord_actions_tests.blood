@@ -30,7 +30,7 @@ fn requests(api: discord.rest.FakeApi) -> Vec<str> {
     ["${r.route} ${r.body}" for r in api.sent()]
 }
 
-test "the live layer sends the requests of serenity" {
+test "the live layer sends the expected Discord requests" {
     provide { std.sys.Host } {
         provide { discord.Live } {
             let api = discord.rest.FakeApi.new()

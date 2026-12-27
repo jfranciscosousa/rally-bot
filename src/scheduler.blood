@@ -1,4 +1,4 @@
-/// Reminders and event jobs (`src/scheduler.rs`). The jobs come from event columns. Each job claims
+/// Reminders and event jobs. The jobs come from event columns. Each job claims
 /// rows, so it runs only once.
 ///
 /// The functions that hold a row lock during a Discord request use one pool connection for the

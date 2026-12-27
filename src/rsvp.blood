@@ -1,4 +1,4 @@
-/// RSVPs: the types of the `rsvps` table (`src/db/rsvps.rs`).
+/// RSVP choices.
 namespace rally
 
 /// The Postgres enum `rsvp_status`. The choice values (`going`, `maybe`, `no`) are both the labels

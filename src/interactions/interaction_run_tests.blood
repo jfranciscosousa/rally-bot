@@ -79,7 +79,7 @@ priv fn stub_event_thread(fake: discord.Fake, starter: u64) {
     fake.api().reply("POST /channels/100/messages/$starter/threads", .Json(r#"{"id":"101","type":11,"guild_id":"200","parent_id":"100"}"#))
 }
 
-test "event opens the Rust form and creates its event after a restart" {
+test "event opens its form and creates an event after a restart" {
     provide { std.sys.Host, std.Log.Null } {
       provide { discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
         let db = migrated()?

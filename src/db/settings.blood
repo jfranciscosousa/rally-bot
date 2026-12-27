@@ -1,4 +1,4 @@
-/// Queries on `guild_settings` (`src/db/settings.rs`).
+/// Queries on `guild_settings`.
 namespace rally
 
 @derive(sql.Row)

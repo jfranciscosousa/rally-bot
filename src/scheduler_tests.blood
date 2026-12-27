@@ -1,6 +1,5 @@
-/// The tests of `src/scheduler.rs`, one to one, then tests of time limits, overlap and restarts.
-/// Each runs on a pool with one connection, so a path that needs a second one while it holds one
-/// fails.
+/// Scheduler tests use a single-connection pool for job calls to catch queries that try to
+/// take a second connection while holding one.
 namespace rally
 
 @derive(Copy, Eq, Show)

@@ -1,4 +1,4 @@
-/// Events: the types of the `events` table (`src/db/events.rs`).
+/// Domain types for events.
 namespace rally
 
 /// The Postgres enum `event_status`.

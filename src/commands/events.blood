@@ -1,4 +1,4 @@
-/// The `/events` command (`src/commands/events.rs`).
+/// The `/events` command.
 namespace rally
 
 /// List upcoming events with their start times, Going counts, and message links.

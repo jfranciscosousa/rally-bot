@@ -1,4 +1,4 @@
-/// Reminder choices (`ReminderChoice` in `src/commands/mod.rs`).
+/// Reminder choices.
 namespace rally
 
 /// The `reminder` option of `/settings` and `/event`.
@@ -17,7 +17,7 @@ pub fn ReminderChoice.minutes(choice: ReminderChoice) -> Option<i32> {
     }
 }
 
-/// Not `@derive(discord.Choices)`: poise registers each choice with its position as the value.
+/// Keep each registered choice's integer value stable for clients that cached the command.
 impl discord.FromOption for ReminderChoice {
     fn option_type() -> discord.OptionType { .Integer }
     fn choices() -> Vec<discord.Choice> {

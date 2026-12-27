@@ -1,4 +1,4 @@
-/// Queries on `rsvps` (`src/db/rsvps.rs`).
+/// Queries on `rsvps`.
 namespace rally
 
 @derive(sql.Row)

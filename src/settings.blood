@@ -1,4 +1,4 @@
-/// Server settings: the types of the `guild_settings` table (`src/db/settings.rs`).
+/// Domain types for server settings.
 namespace rally
 
 pub struct GuildSettings {

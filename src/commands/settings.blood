@@ -1,4 +1,4 @@
-/// The `/settings` command (`src/commands/settings.rs`).
+/// The `/settings` command.
 namespace rally
 
 /// Configure the events channel, timezone, and reminder.
@@ -77,8 +77,7 @@ pub fn check_bot_access(ctx: discord.Context, guild_id: discord.GuildId, channel
     if missing == 0 { .Full } else { .Missing(missing) }
 }
 
-/// Serenity's `user_permissions_in`. `discord.permissions_in` also removes permissions that are of
-/// no use without others, which would change the list of missing permissions.
+/// Keep permissions that depend on others, so the warning lists only permissions not granted.
 priv fn permissions_of_member(guild: discord.Guild, channel: discord.Channel, member: discord.Member, user: discord.UserId) -> u64 {
     if user == guild.owner_id { return std.u64.MAX }
     let everyone = guild.id.everyone()
@@ -114,7 +113,7 @@ pub fn access_problem_message(channel: discord.ChannelId, access: BotAccess) -> 
     }
 }
 
-/// The names of the required permissions in `bits`, as serenity names them, in bit order.
+/// The Discord names for the required permissions in `bits`, in bit order.
 pub fn permission_list(bits: u64) -> str {
     let known: Vec<(discord.Permission, str)> = [
         (.ViewChannel, "View Channel"),
