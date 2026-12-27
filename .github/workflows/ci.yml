@@ -124,7 +124,7 @@ jobs:
       url: https://rally.jfranciscosousa.com
     permissions:
       contents: read
-      id-token: write # Tailscale verifies the job with a GitHub OIDC token.
+      id-token: write
     concurrency:
       group: production-deploy
       cancel-in-progress: false
@@ -135,17 +135,11 @@ jobs:
       - name: Join the tailnet
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
-          audience: ${{ vars.TS_AUDIENCE }}
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:ci
           hostname: rally-bot-deploy
           ping: coolify
-      # The public Funnel address is not in the Coolify IP allowlist.
-      - name: Use the tailnet address of Coolify
-        run: |
-          host=coolify.fell-mirach.ts.net
-          echo "Before: $(getent ahostsv4 "$host" | awk '{print $1}' | sort -u | xargs)"
-          echo "$(tailscale ip -4 coolify) $host" | sudo tee -a /etc/hosts
       - name: Deploy the published digest with Coolify
         env:
           COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
