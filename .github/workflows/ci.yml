@@ -22,7 +22,7 @@ jobs:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/rally
     services:
       postgres:
-        image: postgres:18
+        image: postgres:18.7@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_DB: rally
           POSTGRES_PASSWORD: postgres
@@ -34,7 +34,9 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install Blood
         run: |
           archive="$RUNNER_TEMP/blood.tar.gz"
@@ -53,43 +55,54 @@ jobs:
   image:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/build-push-action@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
+          platforms: linux/amd64
           load: true
           tags: rally-bot:smoke
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Smoke-test the Docker image
-        run: |
-          status=0
-          output=$(timeout 30s docker run --rm --network none rally-bot:smoke 2>&1) || status=$?
-          printf '%s\n' "$output"
-          test "$status" -eq 1
-          grep -Fxq 'Invalid configuration: DISCORD_TOKEN is required and must not be empty' <<< "$output"
+        run: scripts/smoke-image.sh rally-bot:smoke
+      - name: Save the tested image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: docker save rally-bot:smoke | gzip -1 > "$RUNNER_TEMP/rally-image.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        with:
+          name: tested-rally-image
+          path: ${{ runner.temp }}/rally-image.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     needs: [checks, image]
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: tested-rally-image
+          path: ${{ runner.temp }}
+      - run: docker load -i "$RUNNER_TEMP/rally-image.tar.gz"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ github.sha }}
-          cache-from: type=gha
+      - name: Publish the tested image
+        run: |
+          image="ghcr.io/$GITHUB_REPOSITORY"
+          docker tag rally-bot:smoke "$image:$GITHUB_SHA"
+          docker push "$image:$GITHUB_SHA"
+          docker tag rally-bot:smoke "$image:latest"
+          docker push "$image:latest"
