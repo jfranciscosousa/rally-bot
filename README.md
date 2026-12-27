@@ -24,7 +24,7 @@ The **When** field accepts English dates such as `friday 8pm`, `31st december 7p
 - PostgreSQL.
 - Docker to run the image, or Blood 0.0.25 and Clang 16 or later to build from source.
 
-Rally is moving from Rust to Blood. The Blood version does not handle events or health checks yet.
+Rally runs on Blood. The Rust source is kept as a reference.
 
 ### Configure the Discord application
 
@@ -41,7 +41,7 @@ Rally is moving from Rust to Blood. The Blood version does not handle events or 
 | `DISCORD_TOKEN` | Yes | | Discord bot token. Keep it secret. |
 | `DATABASE_URL` | Yes | | PostgreSQL connection string. |
 | `HEALTH_PORT` | No | `8080` | Port for the homepage and `/health`. |
-| `LOG_LEVEL` | No | `info` | `trace`, `debug`, `info`, `warn`, or `error`. |
+| `LOG_LEVEL` | No | `info` | Minimum level for JSON logs on stdout: `trace`, `debug`, `info`, `warn`, or `error`. |
 
 See [`.env.example`](.env.example).
 

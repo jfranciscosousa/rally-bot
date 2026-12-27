@@ -53,10 +53,15 @@ pub fn main() -> u8 {
           provide { RallyObserver } {
             let token = discord.cli.token() catch { e => return discord.cli.exit_code(.Err(e)) }
             let client = discord.Client.new(token, discord.Options {
-                register: .Global, remove_other_commands: true, intents: .Only([.Guilds]),
+                intents: .Only([.Guilds]),
             }) catch { e => return discord.cli.exit_code(.Err(e)) }
             defer client.close()
             let application_id = client.application_id() catch { e => return discord.cli.exit_code(.Err(e)) }
+            client.prepare<RallyEvent>() catch { e => return discord.cli.exit_code(.Err(e)) }
+            let registration = client.register(discord.commands<RallyEvent>(), .Global, true) catch {
+                e => return discord.cli.exit_code(.Err(e)),
+            }
+            discord.Observer.observe(.Registered(registration))
             let names = list_timezone_names(ZONEINFO_DIR) catch { e => return stop("List timezones: $e") }
             let patient = discord.rest.Client.new(token) catch { e => return discord.cli.exit_code(.Err(e)) }
             let bounded = discord.rest.Client.new(token, bounded_rest_config()) catch {
@@ -76,7 +81,10 @@ pub fn main() -> u8 {
                     worker.join_ok()
                     ended
                 }
-                discord.cli.exit_code(result)
+                match result {
+                    .Ok(()) => 0,
+                    .Err(e) => { std.Log.error("Discord client stopped: ${discord_detail(e)}"); 1 },
+                }
             }
           }
         }
@@ -92,6 +100,7 @@ pub enum RallyEvent {
     Autocomplete(discord.Autocomplete),
     Click(ComponentId),
     Form(EventForm),
+    Invalid(discord.Invalid),
 }
 
 priv fn scheduler_with_pool(pool: sql.pg.Pool, stop: std.tasks.CancelToken)
@@ -128,9 +137,17 @@ pub fn handle_with_pool(pool: sql.pg.Pool, cache: RetryCache, ctx: discord.Conte
 }
 
 priv fn unexpected(ctx: discord.Context, detail: str) needs { discord.Io, std.Log } {
-    let id = try { ctx.interaction()?.id.get() } catch { discord.Error.Missing(_) => 0, e => { std.Log.error(discord_detail(e)); 0 } }
+    let .InteractionCreate(interaction) = ctx.event else {
+        std.Log.error("Discord event failed: $detail")
+        return
+    }
+    let id = interaction.id
     std.Log.error("Interaction $id failed: $detail")
     if ctx.answer() is .Waiting {
+        if interaction.data is .Autocomplete(_) {
+            ctx.respond<str>([]) catch { e => std.Log.error("Could not answer autocomplete $id: ${discord_detail(e)}") }
+            return
+        }
         ctx.reply("Could not complete the request. Try again.", ephemeral: true) catch {
             e => std.Log.error("Could not answer interaction $id: ${discord_detail(e)}"),
         }
@@ -146,6 +163,7 @@ priv fn dispatch(ctx: discord.Context, incoming: RallyEvent, cache: RetryCache)
         .Events(c) => c.run(ctx)?,
         .AddToCalendar(c) => c.run(ctx)?,
         .Autocomplete(c) => suggest_timezones(ctx, c)?,
+        .Invalid(why) => invalid_submission(ctx, why)?,
         .Click(click) => match click {
             .Rsvp { event, status } => handle_rsvp(ctx, event.id, status)?,
             .Manage { event } => handle_manage(ctx, event.id)?,
@@ -173,6 +191,21 @@ priv fn dispatch(ctx: discord.Context, incoming: RallyEvent, cache: RetryCache)
             }
         },
     }
+}
+
+priv fn invalid_submission(ctx: discord.Context, why: discord.Invalid) needs { discord.Io, std.Log } fails { discord.Error } {
+    let i = ctx.interaction()?
+    let .ModalSubmit(data) = i.data else {
+        if !(i.data is .Component(_)) { unexpected(ctx, invalid_interaction(why)) }
+        return
+    }
+    if !data.custom_id.starts_with("event:") { return }
+    std.Log.warn("Could not read event form ${i.id}: ${invalid_interaction(why)}")
+    let state = discord.InCustomId.from_part<FormState>(data.custom_id[6..data.custom_id.len()].clone())
+    let text = if state is .Some(s) && s.target is .Edit { .. } {
+        "Could not read the edit form. Try again."
+    } else { "Could not read the event form. Run /event again." }
+    ctx.reply(text, ephemeral: true)?
 }
 
 priv fn stop(message: str) -> u8 needs { std.sys.Stdio } {

@@ -10,10 +10,13 @@ pub struct RetryDraft {
 
 priv struct DraftEntry { user: discord.UserId, draft: RetryDraft }
 
-pub linear struct RetryCache { priv drafts: std.sync.Shared<std.sync.Mutex<Vec<DraftEntry>>> }
+pub struct RetryCache { priv drafts: std.sync.Shared<std.sync.Mutex<Option<Vec<DraftEntry>>>> }
+
+@derive(Copy, Show)
+pub struct RetryCachePoisoned {}
 
 pub fn RetryCache.new() -> RetryCache {
-    RetryCache { drafts: std.sync.Shared.new_mutex<Vec<DraftEntry>>([]) }
+    RetryCache { drafts: std.sync.Shared.new_mutex<Option<Vec<DraftEntry>>>(.Some([])) }
 }
 
 pub fn RetryCache.close(move cache: RetryCache) {
@@ -22,34 +25,63 @@ pub fn RetryCache.close(move cache: RetryCache) {
 }
 
 pub fn RetryCache.remember(cache: RetryCache, user: discord.UserId, source: discord.InteractionId,
-    options: CreateOptions, input: EventInput, now: u64) {
-    cache.drafts.with_mutex { mut entries =>
+    options: CreateOptions, input: EventInput, now: u64) fails { RetryCachePoisoned } {
+    if retry_mutex_poisoned(cache) { fail RetryCachePoisoned {} }
+    let ok = cache.drafts.with_mutex { mut slot =>
+        let .Some(entries) = std.mem.take(mut slot) else { return false }
         entries.retain { item => item.draft.expires > now && (item.user != user || item.draft.options.guild != options.guild) }
         entries.push(DraftEntry {
-            user, draft: RetryDraft { source, options: options.clone(), input: input.clone(), expires: now + FORM_TTL_SECONDS * 1_000_000_000 },
+            user, draft: RetryDraft { source, options: options.clone(), input: input.clone(), expires: now.saturating_add(FORM_TTL_SECONDS * 1_000_000_000) },
         })
+        slot = .Some(move entries)
+        true
     }
+    if !ok { fail RetryCachePoisoned {} }
 }
 
 pub fn RetryCache.take(cache: RetryCache, guild: discord.GuildId, user: discord.UserId,
-    source: discord.InteractionId, now: u64) -> Option<RetryDraft> {
-    cache.drafts.with_mutex { mut entries =>
+    source: discord.InteractionId, now: u64) -> Option<RetryDraft> fails { RetryCachePoisoned } {
+    if retry_mutex_poisoned(cache) { fail RetryCachePoisoned {} }
+    let found: Result<Option<RetryDraft>, RetryCachePoisoned> = cache.drafts.with_mutex { mut slot =>
+        let .Some(entries) = slot else { return .Err(RetryCachePoisoned {}) }
         for n in 0..entries.len() {
             let item = entries[n]
             if item.user == user && item.draft.options.guild == guild && item.draft.source == source && item.draft.expires > now {
-                let removed = entries.remove(n) catch { std.NotFound {} => return .None }
-                return .Some(move removed.draft)
+                return remove_draft(mut slot, n)
             }
         }
-        .None
+        .Ok(.None)
     }
+    found?
+}
+
+priv fn retry_mutex_poisoned(cache: RetryCache) -> bool {
+    cache.drafts.with { mutex => mutex.is_poisoned() }
+}
+
+/// Do not restore the drafts if removal fails after taking ownership of them.
+fn remove_draft(mut slot: Option<Vec<DraftEntry>>, index: u64) -> Result<Option<RetryDraft>, RetryCachePoisoned> {
+    let .Some(entries) = std.mem.take(mut slot) else { return .Err(RetryCachePoisoned {}) }
+    let removed = entries.remove(index) catch { std.NotFound {} => return .Err(RetryCachePoisoned {}) }
+    slot = .Some(move entries)
+    .Ok(.Some(move removed.draft))
 }
 
 pub fn retry_form(ctx: discord.Context, cache: RetryCache, source: discord.InteractionId)
-    needs { discord.Io, std.sys.Clock } fails { discord.Error } {
-    let .Some(draft) = cache.take(ctx.guild_id()?, ctx.user()?.id, source, std.sys.Clock.now()) else {
+    needs { discord.Io, std.sys.Clock, std.Log } fails { discord.Error } {
+    let guild = ctx.guild_id()?
+    let user = ctx.user()?.id
+    let found = cache.take(guild, user, source, std.sys.Clock.now()) catch {
+        RetryCachePoisoned {} => return retry_cache_failure(ctx)?,
+    }
+    let .Some(draft) = found else {
         ctx.reply("This form expired. Run /event again.", ephemeral: true)?
         return
     }
     EventForm.open(ctx, .Create(draft.options.clone()), draft.input)?
+}
+
+pub fn retry_cache_failure(ctx: discord.Context) needs { discord.Io, std.Log } fails { discord.Error } {
+    std.Log.error("Retry cache lock is poisoned")
+    ctx.reply("Could not open this form. Run /event again.", ephemeral: true)?
 }

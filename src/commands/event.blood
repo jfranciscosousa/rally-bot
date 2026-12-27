@@ -43,7 +43,9 @@ pub fn submit_create(ctx: discord.Context, cache: RetryCache, options: CreateOpt
     let source = ctx.interaction()?.id
     let details = parse_event_details(input, zone, std.sys.Clock.wall()) catch {
         error => {
-            cache.remember(creator, source, options, input, std.sys.Clock.now())
+            cache.remember(creator, source, options, input, std.sys.Clock.now()) catch {
+                RetryCachePoisoned {} => return retry_cache_failure(ctx)?,
+            }
             ctx.reply(discord.MessageOptions {
                 content: error.message(),
                 components: [.buttons([discord.Button.new(.Primary, ComponentId.Retry { interaction: ButtonRetry { id: source.get() } }, "Try again")])],

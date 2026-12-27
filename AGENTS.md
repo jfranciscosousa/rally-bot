@@ -4,7 +4,7 @@ These instructions apply to people and coding agents. See [README.md](README.md)
 
 Rally is a Discord bot that helps a group plan events. One instance serves many servers. The goal is a small, reliable bot that is simple to run and maintain.
 
-Rally is moving from Rust to [Blood](https://github.com/anomalyco/blood) 0.0.25. The Docker image and CI build only the Blood code. The Rust sources in `src/` are the reference for the port until it is complete. The port does not handle events yet.
+Rally runs on [Blood](https://github.com/anomalyco/blood) 0.0.25. The Docker image and CI build only the Blood code. The Rust sources in `src/` are the reference for the Blood port.
 
 Stack: Blood, [discord.blood](https://github.com/infinitytmbots/discord.blood) 0.5.1, PostgreSQL 18 with `sql.pg`, `time`, and `http`.
 
@@ -15,12 +15,19 @@ See [maintenance notes](docs/maintenance.md) for dependency and deployment detai
 Blood (namespace `rally`; tests are in sibling `*_tests.blood` files):
 
 - `package.blood`, `package.lock`: Dependencies and capabilities.
-- `src/main.blood`: Startup. All `provide` blocks are here.
+- `src/main.blood`: Startup, Discord event routing, and the per-event database layer.
 - `src/config.blood`: Environment variables.
 - `src/event.blood`, `src/rsvp.blood`, `src/settings.blood`: Domain types.
 - `src/ids.blood`: Discord ID conversion for Postgres.
 - `src/zone.blood`: Timezones.
 - `src/component_id.blood`: Button IDs.
+- `src/commands/`: Slash commands and the **Add to calendar** message command.
+- `src/event_form.blood`: Form fields, validation, and restart-safe form state.
+- `src/retry.blood`: In-memory cache for invalid creation drafts.
+- `src/manage.blood`: Manage, Edit, and Cancel handlers.
+- `src/interaction_events.blood`: RSVP handler and shared event lookup and refresh.
+- `src/calendar.blood`: `.ics` and Google Calendar exports.
+- `src/logging.blood`: JSON logs and Discord notices.
 - `src/discord_actions.blood`: The Discord requests of the scheduler.
 - `src/scheduler.blood`: Reminders, event jobs, thread setup, and the poll loop.
 - `src/db/pool.blood`: Pool limits.
@@ -68,7 +75,6 @@ Rust reference:
 - Use Discord ID types in the code and `i64` in PostgreSQL. Convert with `encode_snowflake` and `decode_snowflake`.
 - Add a new migration for each schema change, in `migrations/` and in `src/db/migrate.blood`. Do not edit a migration that is on `master`.
 - To run several queries in one transaction, wrap the calls in `sql.tx` and `provide { sql.InTx(tx.id()) }`. A query that locks a row needs this.
-- `unwired_export` is off in `blood-lint.json` during the port. Turn it on when the port is complete.
 
 ## Set up
 

@@ -22,7 +22,20 @@ priv fn configure_event_test() needs { sql.Db, std.sys.Fs } fails { sql.Error, D
     })?
 }
 
-priv fn fake_editable(id: u64) -> ButtonEvent { ButtonEvent { id: id.to_i64() } }
+priv fn fixture_event(guild: discord.GuildId, creator: u64 = 500) -> Event
+    needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error, DbError, ZoneError } {
+    let event = Event.insert(NewEvent {
+        guild_id: guild, channel_id: discord.ChannelId.new(100), creator_id: discord.UserId.new(creator),
+        details: EventDetails {
+            title: "Game night", description: .None, location: .None, duration_minutes: .Some(90),
+            starts_at: std.time.Timestamp { ns: std.sys.Clock.wall().ns + 86_400_000_000_000 },
+        },
+        tz: Zone.load("UTC")?, reminder_minutes: .None,
+    })?
+    Event.set_discord_ids(event.id, discord.MessageId.new(300), .Some(discord.ChannelId.new(101)))?
+    Event.record_thread_controls_attempt(event.id, .Some(discord.MessageId.new(400)))?
+    event
+}
 
 priv fn set_actor(event: discord.Event, user: u64, guild: u64) -> discord.Event {
     let .InteractionCreate(i) = event else { return event.clone() }
@@ -95,6 +108,16 @@ test "event opens the Rust form and creates its event after a restart" {
             let wrong = form_submission(fake, modal, "Game night", "tomorrow 9pm")
             assert rally_handle(fake, pool, another_cache, set_actor(wrong, 501, 200)) is .Handled
             reply_is(fake, "Only the person who opened this form can submit it.")
+            let foreign = set_actor(form_submission(fake, modal, "Game night", "tomorrow 9pm"), 500, 999)
+            assert rally_handle(fake, pool, another_cache, foreign) is .Handled
+            reply_is(fake, "Only the person who opened this form can submit it.")
+            let stale = modal.clone()
+            let raw = modal.custom_id[6..modal.custom_id.len()].clone()
+            let .Some(state) = discord.InCustomId.from_part<FormState>(move raw) else { assert false; return }
+            state.expires = 0
+            stale.custom_id = "event:${discord.InCustomId.to_part(state)}"
+            assert rally_handle(fake, pool, another_cache, form_submission(fake, stale, "Game night", "tomorrow 9pm")) is .Handled
+            reply_is(fake, "This form expired. Open it again.")
             assert event_row_count()? == 0
             fake.api().reply("POST /channels/100/messages", .Json(r#"{"id":"300","channel_id":"100"}"#))
             stub_event_thread(fake, 301)
@@ -108,6 +131,60 @@ test "event opens the Rust form and creates its event after a restart" {
             assert attending.len() == 1 && attending[0].user_id.get() == 500 && attending[0].status == .Going
             assert requests_to(fake, "PUT /channels/101/thread-members/500") == 1
             assert requests_to(fake, "POST /channels/101/messages") == 1
+        }
+        db.destroy()?
+      }
+    }
+}
+
+test "Try again restores a draft only for its owner and only once" {
+    provide { std.sys.Host, std.Log.Null } {
+      provide { discord.Live, Timezones.Listed(["Europe/Lisbon", "UTC"]) } {
+        let db = migrated()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        let fake = discord.Fake.new()?
+        defer fake.close()
+        let cache = RetryCache.new()
+        defer cache.close()
+        let patient = fake.api().client()?
+        let bounded = fake.api().client(bounded_rest_config()) catch { e => { patient.close(); fail e } }
+        provide { sql.pg.Pooled(pool), DiscordActions.Live(move patient, move bounded) } {
+            configure_event_test()?
+            assert rally_typed(fake, pool, cache, "/event timezone:UTC reminder:2h")? is .Handled
+            let .Some(modal) = fake.form() else { assert false; return }
+            let invalid = form_submission(fake, modal, "Keep my title", "not a date")
+            let .InteractionCreate(i) = invalid else { assert false; return }
+            let button = ComponentId.Retry { interaction: ButtonRetry { id: i.id.get() } }
+            assert rally_handle(fake, pool, cache, invalid) is .Handled
+            reply_is(fake, TimeParseError.InvalidWhen.message())
+            let .ActionRow(row) = fake.reply().components[0] else { assert false; return }
+            let .Button(retry) = row[0] else { assert false; return }
+            assert retry.label == "Try again" && retry.custom_id == "retry:${i.id}"
+            let expired = "This form expired. Run /event again."
+            assert rally_handle(fake, pool, cache, set_actor(fake.click(button), 501, 200)) is .Handled
+            reply_is(fake, expired)
+            assert rally_handle(fake, pool, cache, set_actor(fake.click(button), 500, 999)) is .Handled
+            reply_is(fake, expired)
+            assert rally_handle(fake, pool, cache, fake.click(button)) is .Handled
+            let .Some(prefilled) = fake.form() else { assert false; return }
+            let .Label { component: .TextInput(title), .. } = prefilled.components[0] else { assert false; return }
+            let .Label { component: .TextInput(when), .. } = prefilled.components[1] else { assert false; return }
+            assert title.value == "Keep my title" && when.value == "not a date"
+            assert rally_handle(fake, pool, cache, fake.click(button)) is .Handled
+            reply_is(fake, expired)
+            let next_invalid = form_submission(fake, prefilled, "Keep my title", "not a date")
+            let .InteractionCreate(next) = next_invalid else { assert false; return }
+            assert rally_handle(fake, pool, cache, next_invalid) is .Handled
+            cache.drafts.with_mutex { mut slot =>
+                let .Some(entries) = std.mem.take(mut slot) else { assert false; return }
+                entries[0].draft.expires = 0
+                slot = .Some(move entries)
+            }
+            let timeout = ComponentId.Retry { interaction: ButtonRetry { id: next.id.get() } }
+            assert rally_handle(fake, pool, cache, fake.click(timeout)) is .Handled
+            reply_is(fake, expired)
+            assert event_row_count()? == 0
         }
         db.destroy()?
       }

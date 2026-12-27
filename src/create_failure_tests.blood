@@ -1,0 +1,94 @@
+namespace rally
+
+@derive(Copy, Eq, Show)
+priv enum CreateFailure { Open, Defer, ParentPost, SaveMessage, DeleteMessage, ThreadStarter, ThreadCreate, JoinThread, ThreadPost, Confirm }
+
+priv fn refuse(fake: discord.Fake, route: str) {
+    fake.api().reply(route, .Status { status: 400, json: r#"{"code":50035,"message":"Invalid form body"}"# })
+}
+
+priv fn fake_callback(event: discord.Event) -> str {
+    let .InteractionCreate(i) = event else { return "" }
+    "POST /interactions/${i.id}/${i.token.expose()}/callback"
+}
+
+priv fn assert_creation_failure(fake: discord.Fake, pool: sql.pg.Pool, cache: RetryCache, stage: CreateFailure)
+    needs { discord.Io, DiscordActions, Timezones, std.Log, sql.Db, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks }
+    fails { sql.Error } {
+    let command = fake.command("event")
+    if stage == .Open { refuse(fake, fake_callback(command)) }
+    assert rally_handle(fake, pool, cache, command) is .Handled
+    if stage == .Open {
+        reply_is(fake, "Could not complete the request. Try again.")
+        assert event_row_count()? == 0
+        return
+    }
+    let .Some(modal) = fake.form() else { assert false; return }
+    let submission = form_submission(fake, modal, "Game night", "tomorrow 9pm")
+    match stage {
+        .Defer => refuse(fake, fake_callback(submission)),
+        .ParentPost => refuse(fake, "POST /channels/100/messages"),
+        _ => fake.api().reply("POST /channels/100/messages", .Json(r#"{"id":"300","channel_id":"100"}"#)),
+    }
+    match stage {
+        .SaveMessage | .DeleteMessage => {
+            sql.exec_script("ALTER TABLE events ADD CONSTRAINT test_no_message CHECK (message_id IS NULL)")?
+            if stage == .DeleteMessage { refuse(fake, "DELETE /channels/100/messages/300") }
+        },
+        .ThreadStarter => refuse(fake, "POST /channels/100/messages"),
+        .ThreadCreate => {
+            fake.api().reply("POST /channels/100/messages", .Json(r#"{"id":"301","channel_id":"100"}"#))
+            refuse(fake, "POST /channels/100/messages/301/threads")
+        },
+        .JoinThread | .ThreadPost | .Confirm => {
+            stub_event_thread(fake, 301)
+            if stage == .JoinThread { refuse(fake, "PUT /channels/101/thread-members/500") }
+            if stage == .ThreadPost { refuse(fake, "POST /channels/101/messages") }
+            if stage == .Confirm {
+                let .InteractionCreate(i) = submission else { assert false; return }
+                refuse(fake, "PATCH /webhooks/1/${i.token.expose()}/messages/@original")
+            }
+        },
+        _ => {},
+    }
+    assert rally_handle(fake, pool, cache, submission) is .Handled
+    match stage {
+        .Defer => reply_is(fake, "Could not complete the request. Try again."),
+        .ParentPost | .SaveMessage | .DeleteMessage | .Confirm => reply_is(fake, "Could not create the event. Try again."),
+        _ => reply_is(fake, "Event created: https://discord.com/channels/200/100/300"),
+    }
+    let published = stage == .ThreadStarter || stage == .ThreadCreate || stage == .JoinThread || stage == .ThreadPost || stage == .Confirm
+    assert event_row_count()? == (if published { 1 } else { 0 })
+    assert requests_to(fake, "DELETE /channels/100/messages/300") == (if stage == .SaveMessage || stage == .DeleteMessage { 1 } else { 0 })
+    assert requests_to(fake, "POST /channels/101/messages") == (if stage == .JoinThread || stage == .ThreadPost || stage == .Confirm { 1 } else { 0 })
+    if stage == .SaveMessage || stage == .DeleteMessage {
+        sql.exec_script("ALTER TABLE events DROP CONSTRAINT test_no_message")?
+    }
+}
+
+test "creation rolls back on parent failure but keeps a published event on later Discord failures" {
+    provide { std.sys.Host, std.Log.Null } {
+      provide { discord.Live, Timezones.Listed(["Europe/Lisbon"]) } {
+        let db = migrated()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        let cache = RetryCache.new()
+        defer cache.close()
+        provide { sql.pg.Pooled(pool) } {
+            configure_event_test()?
+            let stages: Vec<CreateFailure> = [.Open, .Defer, .ParentPost, .SaveMessage, .DeleteMessage, .ThreadStarter, .ThreadCreate, .JoinThread, .ThreadPost, .Confirm]
+            for stage in stages {
+                let fake = discord.Fake.new()?
+                defer fake.close()
+                let patient = fake.api().client()?
+                let bounded = fake.api().client(bounded_rest_config()) catch { e => { patient.close(); fail e } }
+                provide { DiscordActions.Live(move patient, move bounded) } {
+                    assert_creation_failure(fake, pool, cache, stage)?
+                }
+                sql.exec_script("TRUNCATE events RESTART IDENTITY CASCADE")?
+            }
+        }
+        db.destroy()?
+      }
+    }
+}
