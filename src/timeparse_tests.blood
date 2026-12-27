@@ -1,0 +1,464 @@
+namespace rally
+
+fn timeparse_at(text: str) -> std.time.Timestamp {
+    std.time.parse_rfc3339(text) catch {
+        std.Malformed { .. } => std.time.Timestamp { ns: 0 },
+    }
+}
+
+/// Parses in a zone and shows the instant as RFC 3339.
+fn when_at(input: str, zone_name: str, now: str) -> Result<str, TimeParseError> needs { std.sys.Fs } fails { ZoneError } {
+    let zone = Zone.load(zone_name)?
+    let got = try parse_when(input, zone, timeparse_at(now))
+    got.map { move t => std.time.format_rfc3339(t) }
+}
+
+/// `when_at` with now = Wednesday 2026-12-09 12:00 UTC.
+fn when(input: str, zone_name: str) -> Result<str, TimeParseError> needs { std.sys.Fs } fails { ZoneError } {
+    when_at(input, zone_name, "2026-12-09T12:00:00Z")?
+}
+
+fn ok(text: str) -> Result<str, TimeParseError> {
+    .Ok(text.clone())
+}
+
+test "absolute" {
+    provide { std.sys.Host } {
+        assert when(" 2026-12-20 21:00 ", "Europe/Lisbon")? == ok("2026-12-20T21:00:00Z")
+    }
+}
+
+test "relative friday" {
+    provide { std.sys.Host } {
+        assert when("friday 8pm", "Europe/Lisbon")? == ok("2026-12-11T20:00:00Z")
+    }
+}
+
+test "relative tomorrow" {
+    provide { std.sys.Host } {
+        assert when("tomorrow 9am", "Europe/Lisbon")? == ok("2026-12-10T09:00:00Z")
+    }
+}
+
+test "in two hours" {
+    provide { std.sys.Host } {
+        assert when("in 2 hours", "Europe/Lisbon")? == ok("2026-12-09T14:00:00Z")
+    }
+}
+
+test "timezones differ" {
+    provide { std.sys.Host } {
+        assert when("2026-12-20 21:00", "America/New_York")? == ok("2026-12-21T02:00:00Z")
+    }
+}
+
+test "ordinal and day first dates" {
+    provide { std.sys.Host } {
+        for input in ["december 31st 7pm", "december 31 7pm", "31 dec 7pm", "31st december 7pm", "31 december 19:00"] {
+            std.test.assert_eq(input, when(input, "UTC")?, ok("2026-12-31T19:00:00Z"))
+        }
+    }
+}
+
+test "uppercase and odd input does not trap" {
+    provide { std.sys.Host } {
+        for input in ["2026-12-20 9 AM", "2026-12-20 9 Am", "2026-12-20 9 pM"] {
+            let got = when(input, "Europe/Lisbon")?
+            assert got == ok("2026-12-20T09:00:00Z") || got == ok("2026-12-20T21:00:00Z")
+        }
+        assert when("Friday 8PM", "Europe/Lisbon")?.is_ok()
+        for input in ["ünï 9am", "friday 8 p.m.", "9 ß", "tomorrow\u{0}", "😀"] {
+            std.test.assert_eq(input, when(input, "Europe/Lisbon")?, .Err(.InvalidWhen))
+        }
+    }
+}
+
+test "explicit offset or zone rejected" {
+    provide { std.sys.Host } {
+        for input in [
+            "2026-12-20 21:00:00+02:00",
+            "2026-12-20 21:00:00-02:00",
+            "2026-12-20 21:00 -0200",
+            "2026-12-20 21:00Z",
+            "2026-12-20 21:00 Z",
+            "2026-12-20 21:00 UTC",
+            "2026-12-20 21:00 utc",
+            "2026-12-20 21:00 GMT",
+            "tomorrow 9am-02:00",
+        ] {
+            std.test.assert_eq(input, when(input, "Europe/Lisbon")?, .Err(.InvalidWhen))
+        }
+    }
+}
+
+test "in prefix is case and whitespace insensitive" {
+    provide { std.sys.Host } {
+        let expected = when("in 2 hours", "Europe/Lisbon")?
+        assert expected.is_ok()
+        for input in ["In 2 hours", "IN 2 HOURS", "in\t2 hours", "  in   2 hours "] {
+            std.test.assert_eq(input, when(input, "Europe/Lisbon")?, expected)
+        }
+    }
+}
+
+test "blank and garbage" {
+    provide { std.sys.Host } {
+        assert when("  ", "Europe/Lisbon")? == .Err(.InvalidWhen)
+        assert when("blah", "Europe/Lisbon")? == .Err(.InvalidWhen)
+    }
+}
+
+test "past and equal rejected" {
+    provide { std.sys.Host } {
+        assert when("2026-12-01 10:00", "Europe/Lisbon")? == .Err(.NotFuture)
+        assert when("2026-12-09 12:00", "Europe/Lisbon")? == .Err(.NotFuture)
+    }
+}
+
+test "dst gap" {
+    provide { std.sys.Host } {
+        assert when_at("2026-03-29 01:30", "Europe/Lisbon", "2026-03-01T00:00:00Z")? == .Err(.NonexistentLocalTime)
+    }
+}
+
+test "dst overlap" {
+    provide { std.sys.Host } {
+        assert when_at("2026-10-25 01:30", "Europe/Lisbon", "2026-10-01T00:00:00Z")? == .Err(.AmbiguousLocalTime)
+    }
+}
+
+test "durations" {
+    assert (try parse_duration(.Some("2h"))) == .Ok(.Some(120))
+    assert (try parse_duration(.Some("90m"))) == .Ok(.Some(90))
+    assert (try parse_duration(.Some("1h 30m"))) == .Ok(.Some(90))
+    assert (try parse_duration(.Some("  "))) == .Ok(.None)
+    assert (try parse_duration(.None)) == .Ok(.None)
+    assert (try parse_duration(.Some("7d"))) == .Ok(.Some(10080))
+    assert (try parse_duration(.Some("0m"))) == .Err(.InvalidDuration)
+    assert (try parse_duration(.Some("30s"))) == .Err(.InvalidDuration)
+    assert (try parse_duration(.Some("90s"))) == .Err(.InvalidDuration)
+    assert (try parse_duration(.Some("8d"))) == .Err(.DurationOutOfRange)
+    assert (try parse_duration(.Some("garbage"))) == .Err(.InvalidDuration)
+}
+
+test "error messages match the Rust text" {
+    let cases: Vec<(TimeParseError, str)> = [
+        (.InvalidWhen, "Enter a date and time, such as 'friday 8pm' or '2026-12-20 21:00'"),
+        (.NonexistentLocalTime, "This local time does not exist due to a clock change"),
+        (.AmbiguousLocalTime, "This local time is ambiguous due to a clock change"),
+        (.NotFuture, "The event must start in the future"),
+        (.InvalidDuration, "Enter a duration in whole minutes, such as '2h' or '90m'"),
+        (.DurationOutOfRange, "The duration is too long"),
+    ]
+    for (error, text) in cases {
+        assert error.message() == text
+    }
+}
+
+test "every recorded Rust result for dates matches" {
+    // Recorded from the Rust parser with now = 2026-12-09T12:00:00Z.
+    let cases: Vec<(str, str, Result<str, TimeParseError>)> = [
+        ("2026-12-20 21:00", "Europe/Lisbon", .Ok("2026-12-20T21:00:00Z")),
+        (" 2026-12-20 21:00 ", "Europe/Lisbon", .Ok("2026-12-20T21:00:00Z")),
+        ("2026-12-20 21:00", "America/New_York", .Ok("2026-12-21T02:00:00Z")),
+        ("2026-12-20 21:00", "UTC", .Ok("2026-12-20T21:00:00Z")),
+        ("2026-12-20 21:00:30", "Europe/Lisbon", .Ok("2026-12-20T21:00:30Z")),
+        ("2026-12-20T21:00", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2026-12-20 9:00", "Europe/Lisbon", .Ok("2026-12-20T09:00:00Z")),
+        ("20/12/2026 21:00", "Europe/Lisbon", .Ok("2026-12-20T21:00:00Z")),
+        ("20/12/26 21:00", "Europe/Lisbon", .Ok("2026-12-20T21:00:00Z")),
+        ("20/12 21:00", "Europe/Lisbon", .Ok("2026-12-20T21:00:00Z")),
+        ("20/12/26", "Europe/Lisbon", .Ok("2026-12-20T00:00:00Z")),
+        ("20/12/2026", "Europe/Lisbon", .Ok("2026-12-20T00:00:00Z")),
+        ("20/12/40", "Europe/Lisbon", .Ok("2040-12-20T00:00:00Z")),
+        ("20/12/41", "Europe/Lisbon", .Err(.NotFuture)),
+        ("20/12/06", "Europe/Lisbon", .Err(.NotFuture)),
+        ("20/13/2026", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("december 20 2026 7pm", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("december 20, 2026 7pm", "Europe/Lisbon", .Ok("2026-12-20T19:00:00Z")),
+        ("december 20 7pm", "Europe/Lisbon", .Ok("2026-12-20T19:00:00Z")),
+        ("20 december 7pm", "Europe/Lisbon", .Ok("2026-12-20T19:00:00Z")),
+        ("20 december 2026 7pm", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("december 31st 7pm", "UTC", .Ok("2026-12-31T19:00:00Z")),
+        ("december 31 7pm", "UTC", .Ok("2026-12-31T19:00:00Z")),
+        ("31 dec 7pm", "UTC", .Ok("2026-12-31T19:00:00Z")),
+        ("31st december 7pm", "UTC", .Ok("2026-12-31T19:00:00Z")),
+        ("31 december 19:00", "UTC", .Ok("2026-12-31T19:00:00Z")),
+        ("21st december 7pm", "UTC", .Ok("2026-12-21T19:00:00Z")),
+        ("22nd december 7pm", "UTC", .Ok("2026-12-22T19:00:00Z")),
+        ("23rd december 7pm", "UTC", .Ok("2026-12-23T19:00:00Z")),
+        ("11st december 7pm", "UTC", .Ok("2026-12-11T19:00:00Z")),
+        ("december", "Europe/Lisbon", .Err(.NotFuture)),
+        ("december 7pm", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("dec 20 7pm", "Europe/Lisbon", .Ok("2026-12-20T19:00:00Z")),
+        ("friday 8pm", "Europe/Lisbon", .Ok("2026-12-11T20:00:00Z")),
+        ("friday 20:00", "Europe/Lisbon", .Ok("2026-12-11T20:00:00Z")),
+        ("friday", "Europe/Lisbon", .Ok("2026-12-11T00:00:00Z")),
+        ("wednesday 8pm", "Europe/Lisbon", .Ok("2026-12-09T20:00:00Z")),
+        ("wednesday 8am", "Europe/Lisbon", .Ok("2026-12-16T08:00:00Z")),
+        ("wednesday 12pm", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("wednesday 12:00", "Europe/Lisbon", .Err(.NotFuture)),
+        ("next friday 8pm", "Europe/Lisbon", .Ok("2026-12-18T20:00:00Z")),
+        ("last friday 8pm", "Europe/Lisbon", .Err(.NotFuture)),
+        ("this friday 8pm", "Europe/Lisbon", .Ok("2026-12-11T20:00:00Z")),
+        ("next wednesday 8pm", "Europe/Lisbon", .Ok("2026-12-16T20:00:00Z")),
+        ("last wednesday 8pm", "Europe/Lisbon", .Err(.NotFuture)),
+        ("today 8pm", "Europe/Lisbon", .Ok("2026-12-09T20:00:00Z")),
+        ("tomorrow 9am", "Europe/Lisbon", .Ok("2026-12-10T09:00:00Z")),
+        ("yesterday 8pm", "Europe/Lisbon", .Err(.NotFuture)),
+        ("now", "Europe/Lisbon", .Err(.NotFuture)),
+        ("now 8pm", "Europe/Lisbon", .Ok("2026-12-09T20:00:00Z")),
+        ("2 hours", "Europe/Lisbon", .Ok("2026-12-09T14:00:00Z")),
+        ("in 2 hours", "Europe/Lisbon", .Ok("2026-12-09T14:00:00Z")),
+        ("In 2 hours", "Europe/Lisbon", .Ok("2026-12-09T14:00:00Z")),
+        ("in\t2 hours", "Europe/Lisbon", .Ok("2026-12-09T14:00:00Z")),
+        ("  in   2 hours ", "Europe/Lisbon", .Ok("2026-12-09T14:00:00Z")),
+        ("2 days", "Europe/Lisbon", .Ok("2026-12-11T12:00:00Z")),
+        ("2 days 8pm", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("3 weeks", "Europe/Lisbon", .Ok("2026-12-30T12:00:00Z")),
+        ("1 month", "Europe/Lisbon", .Ok("2027-01-09T00:00:00Z")),
+        ("30 minutes", "Europe/Lisbon", .Ok("2026-12-09T12:30:00Z")),
+        ("30m", "Europe/Lisbon", .Ok("2026-12-09T12:30:00Z")),
+        ("15m ago", "Europe/Lisbon", .Err(.NotFuture)),
+        ("-2 days", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2 days ago", "Europe/Lisbon", .Err(.NotFuture)),
+        ("2 seconds", "Europe/Lisbon", .Ok("2026-12-09T12:00:02Z")),
+        ("8pm", "Europe/Lisbon", .Ok("2026-12-09T20:00:00Z")),
+        ("8am", "Europe/Lisbon", .Err(.NotFuture)),
+        ("20:00", "Europe/Lisbon", .Ok("2026-12-09T20:00:00Z")),
+        ("8am", "Europe/Lisbon", .Err(.NotFuture)),
+        ("12am", "Europe/Lisbon", .Err(.NotFuture)),
+        ("12pm", "Europe/Lisbon", .Err(.NotFuture)),
+        ("12:30pm", "Europe/Lisbon", .Ok("2026-12-09T12:30:00Z")),
+        ("12:30am", "Europe/Lisbon", .Err(.NotFuture)),
+        ("12:30", "Europe/Lisbon", .Ok("2026-12-09T12:30:00Z")),
+        ("2026-12-20 25:00", "Europe/Lisbon", .Ok("2026-12-21T01:00:00Z")),
+        ("2026-12-20 8.30pm", "Europe/Lisbon", .Ok("2026-12-20T20:30:00Z")),
+        ("2026-12-20 8.30", "Europe/Lisbon", .Ok("2026-12-20T08:30:00Z")),
+        ("2026-12-20 8 pm", "Europe/Lisbon", .Ok("2026-12-20T20:00:00Z")),
+        ("2026-12-20 800pm", "Europe/Lisbon", .Ok("2027-01-22T20:00:00Z")),
+        ("2026-12-20 13pm", "Europe/Lisbon", .Ok("2026-12-21T01:00:00Z")),
+        ("2026-12-20 9 AM", "Europe/Lisbon", .Ok("2026-12-20T09:00:00Z")),
+        ("2026-12-20 9 Am", "Europe/Lisbon", .Ok("2026-12-20T09:00:00Z")),
+        ("2026-12-20 9 pM", "Europe/Lisbon", .Ok("2026-12-20T21:00:00Z")),
+        ("Friday 8PM", "Europe/Lisbon", .Ok("2026-12-11T20:00:00Z")),
+        ("DECEMBER 31 7PM", "UTC", .Ok("2026-12-31T19:00:00Z")),
+        ("fri 8pm", "Europe/Lisbon", .Ok("2026-12-11T20:00:00Z")),
+        ("frid 8pm", "Europe/Lisbon", .Ok("2026-12-11T20:00:00Z")),
+        ("week 8pm", "Europe/Lisbon", .Ok("2026-12-09T20:00:00Z")),
+        ("tues 8pm", "Europe/Lisbon", .Ok("2026-12-15T20:00:00Z")),
+        ("sept 20 7pm", "Europe/Lisbon", .Err(.NotFuture)),
+        ("mar 20 7pm", "Europe/Lisbon", .Err(.NotFuture)),
+        ("may 20 7pm", "Europe/Lisbon", .Err(.NotFuture)),
+        ("jun 20 7pm", "Europe/Lisbon", .Err(.NotFuture)),
+        ("july 20 7pm", "Europe/Lisbon", .Err(.NotFuture)),
+        ("month 20 7pm", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2026-12-20 21:00:00+02:00", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2026-12-20 21:00:00-02:00", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2026-12-20 21:00 -0200", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2026-12-20 21:00Z", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2026-12-20 21:00 Z", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2026-12-20 21:00 UTC", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2026-12-20 21:00 utc", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2026-12-20 21:00 GMT", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("tomorrow 9am-02:00", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("ünï 9am", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("friday 8 p.m.", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("9 ß", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("tomorrow\u{0}", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("😀", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("  ", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("blah", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("not a date", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2026-12-01 10:00", "Europe/Lisbon", .Err(.NotFuture)),
+        ("2026-12-09 12:00", "Europe/Lisbon", .Err(.NotFuture)),
+        ("today 10am", "Europe/Lisbon", .Err(.NotFuture)),
+        ("2026-03-29 01:30", "Europe/Lisbon", .Err(.NonexistentLocalTime)),
+        ("2026-10-25 01:30", "Europe/Lisbon", .Err(.AmbiguousLocalTime)),
+        ("31 january 2027 12pm", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("2027-02-30 12:00", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("12/20/2026 9pm", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("13/12 9pm", "Europe/Lisbon", .Ok("2026-12-13T21:00:00Z")),
+        ("2026-12-20 21:00 junk", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("friday saturday 8pm", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("in", "Europe/Lisbon", .Err(.InvalidWhen)),
+        ("in  ", "Europe/Lisbon", .Err(.InvalidWhen)),
+    ]
+    provide { std.sys.Host } {
+        let now = timeparse_at("2026-12-09T12:00:00Z")
+        for (input, zone_name, expected) in cases {
+            let zone = Zone.load(zone_name)?
+            let got = try parse_when(input, zone, now)
+            std.test.assert_eq(input, got.map { move t => std.time.format_rfc3339(t) }, expected)
+        }
+    }
+}
+
+test "every recorded Rust result for durations matches" {
+    let cases: Vec<(Option<str>, Result<Option<i32>, TimeParseError>)> = [
+        (.Some("2h"), .Ok(.Some(120))),
+        (.Some("90m"), .Ok(.Some(90))),
+        (.Some("1h 30m"), .Ok(.Some(90))),
+        (.Some("  "), .Ok(.None)),
+        (.None, .Ok(.None)),
+        (.Some("7d"), .Ok(.Some(10080))),
+        (.Some("7d 0m"), .Ok(.Some(10080))),
+        (.Some("0m"), .Err(.InvalidDuration)),
+        (.Some("30s"), .Err(.InvalidDuration)),
+        (.Some("90s"), .Err(.InvalidDuration)),
+        (.Some("60s"), .Ok(.Some(1))),
+        (.Some("3600s"), .Ok(.Some(60))),
+        (.Some("1s"), .Err(.InvalidDuration)),
+        (.Some("0"), .Err(.InvalidDuration)),
+        (.Some("0s"), .Err(.InvalidDuration)),
+        (.Some("8d"), .Err(.DurationOutOfRange)),
+        (.Some("10080m"), .Ok(.Some(10080))),
+        (.Some("10081m"), .Err(.DurationOutOfRange)),
+        (.Some("-1h"), .Err(.InvalidDuration)),
+        (.Some("+1h"), .Err(.InvalidDuration)),
+        (.Some("1.5h"), .Ok(.Some(90))),
+        (.Some("0.5h"), .Ok(.Some(30))),
+        (.Some("1.5m"), .Err(.InvalidDuration)),
+        (.Some("1m 30s"), .Err(.InvalidDuration)),
+        (.Some("2 minutes"), .Ok(.Some(2))),
+        (.Some("2 hours"), .Ok(.Some(120))),
+        (.Some("1 hour 30 minutes"), .Ok(.Some(90))),
+        (.Some("1week"), .Ok(.Some(10080))),
+        (.Some("1 month"), .Err(.InvalidDuration)),
+        (.Some("1 year"), .Err(.DurationOutOfRange)),
+        (.Some("1ms"), .Err(.InvalidDuration)),
+        (.Some("1us"), .Err(.InvalidDuration)),
+        (.Some("1ns"), .Err(.InvalidDuration)),
+        (.Some("garbage"), .Err(.InvalidDuration)),
+        (.Some("1M"), .Err(.InvalidDuration)),
+        (.Some("1w"), .Ok(.Some(10080))),
+        (.Some("1mo"), .Err(.InvalidDuration)),
+        (.Some("1hr"), .Ok(.Some(60))),
+        (.Some("1min"), .Ok(.Some(1))),
+        (.Some("1sec"), .Err(.InvalidDuration)),
+        (.Some("1h30m"), .Ok(.Some(90))),
+        (.Some("1 h 30 m"), .Ok(.Some(90))),
+        (.Some("1H"), .Err(.InvalidDuration)),
+        (.Some("1D"), .Err(.InvalidDuration)),
+        (.Some("1day"), .Ok(.Some(1440))),
+        (.Some("1days"), .Ok(.Some(1440))),
+        (.Some("1d"), .Ok(.Some(1440))),
+        (.Some("1 wk"), .Ok(.Some(10080))),
+        (.Some("1e3m"), .Err(.InvalidDuration)),
+        (.Some("1h 1h"), .Ok(.Some(120))),
+        (.Some("168h"), .Ok(.Some(10080))),
+        (.Some("169h"), .Err(.DurationOutOfRange)),
+        (.Some("0h"), .Err(.InvalidDuration)),
+        (.Some("0.0s"), .Err(.InvalidDuration)),
+        (.Some("1.0h"), .Ok(.Some(60))),
+        (.Some("100000000000000000000s"), .Err(.InvalidDuration)),
+    ]
+    for (input, expected) in cases {
+        let label = input ?? "None"
+        std.test.assert_eq(label, try parse_duration(input), expected)
+    }
+}
+
+// The next results look wrong, but the Rust parser gave them too.
+test "odd Rust results are kept" {
+    let cases: Vec<(str, str)> = [
+        // After a date, `12am` is noon and `12pm` is the next midnight.
+        ("tomorrow 12am", "2026-12-10T12:00:00Z"),
+        ("tomorrow 12pm", "2026-12-11T00:00:00Z"),
+        ("friday 12pm", "2026-12-12T00:00:00Z"),
+        // Text after `pm` is ignored.
+        ("8pm friday", "2026-12-09T20:00:00Z"),
+        // `next` adds two weeks when the day is today and the time has passed.
+        ("next wednesday 8am", "2026-12-23T08:00:00Z"),
+        ("25:00", "2026-12-10T01:00:00Z"),
+        // An offset passes the zone check when no word has both `:` and `-`.
+        ("2026-12-20 21: 00: 00- 0200", "2026-12-20T23:00:00Z"),
+        ("2026-12-20 21:00:00.5", "2026-12-20T21:00:00.5Z"),
+    ]
+    provide { std.sys.Host } {
+        for (input, expected) in cases {
+            std.test.assert_eq(input, when(input, "Europe/Lisbon")?, ok(expected))
+        }
+    }
+}
+
+test "results past the timestamp range are rejected" {
+    provide { std.sys.Host } {
+        assert when("2261-12-31 12:00", "UTC")?.is_ok()
+        assert when("2263-01-01 12:00", "UTC")? == .Err(.InvalidWhen)
+        assert when("9999-12-31 12:00", "UTC")? == .Err(.InvalidWhen)
+        assert when("0000-01-01 12:00", "UTC")? == .Err(.NotFuture)
+    }
+}
+
+test "long input returns a result" {
+    let long_word = "a".repeat(100_000)
+    let long_number = "9".repeat(100_000)
+    provide { std.sys.Host } {
+        for input in [long_word.clone(), long_number.clone(), "friday 9$long_word", "21:00:00.$long_number"] {
+            assert when(input, "UTC")?.is_ok() || when(input, "UTC")?.is_err()
+        }
+    }
+    assert (try parse_duration(.Some(long_word))) == .Err(.InvalidDuration)
+    assert (try parse_duration(.Some(long_number))) == .Err(.InvalidDuration)
+    assert (try parse_duration(.Some("1h".repeat(10_000)))) == .Err(.DurationOutOfRange)
+}
+
+/// Builds input from pieces that reach deep into the grammar, mixed with arbitrary text.
+fn arbitrary_input(mut t: std.Tape) -> str {
+    let pieces = [
+        "now", "today", "tomorrow", "next", "last", "this", "in", "ago", "am", "pm", "z", "utc",
+        "friday", "december", "feb", "week", "months", "years", "hours", "h", "m", "s", "d", "st",
+        "0", "1", "12", "29", "31", "99", "2028", "9999", "18446744073709551615",
+        " ", " ", " ", ":", "-", "/", ".", ",", "+", "\t", "ü", "µ", "😀", "\u{a0}",
+    ]
+    let input = ""
+    let count = t.pick(12)
+    for _ in 0..count {
+        if t.pick(8) == 0 {
+            input.push(t.utf8(6))
+        } else {
+            input.push(pieces[t.pick(pieces.len())])
+        }
+    }
+    input
+}
+
+test "arbitrary text never traps and results are later than now" {
+    provide { std.sys.Host } {
+        let zones = [Zone.load("Europe/Lisbon")?, Zone.load("America/New_York")?, Zone.load("UTC")?]
+        verify.property(seed: 7, trials: 3000) { mut t =>
+            let input = arbitrary_input(mut t)
+            // 2000-01-01 to 2100-01-01.
+            let secs = t.uint_span(946_684_800, 4_102_444_800)
+            let now = std.time.Timestamp { ns: secs.to_i64() * 1_000_000_000 }
+            let zone = t.pick(zones.len())
+            let later = match try parse_when(input, zones[zone], now) {
+                .Ok(result) => result.ns > now.ns,
+                .Err(_) => true,
+            }
+            let minutes = match try parse_duration(.Some(input)) {
+                .Ok(.Some(value)) => value >= 1 && value <= 10_080,
+                _ => true,
+            }
+            later && minutes
+        }
+    }
+}
+
+test "a formatted absolute date parses back to the same instant" {
+    provide { std.sys.Host } {
+        // Zones without clock changes.
+        let zones = [Zone.load("UTC")?, Zone.load("Asia/Kolkata")?]
+        verify.property(seed: 11, trials: 500) { mut t =>
+            let zone = t.pick(zones.len())
+            // 2027-01-01 to 2200-01-01, whole minutes.
+            let secs = t.uint_span(29_979_360, 120_974_400).to_i64() * 60
+            let instant = std.time.Timestamp { ns: secs * 1_000_000_000 }
+            let local = std.time.at_offset(instant, zones[zone].rules.offset_at(secs).offset_secs.to_i64())
+            let text = std.time.format_civil(local, "%Y-%m-%d %H:%M")
+            let now = std.time.Timestamp { ns: 0 }
+            (try parse_when(text, zones[zone], now)) == .Ok(instant)
+        }
+    }
+}
