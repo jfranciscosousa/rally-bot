@@ -1,0 +1,145 @@
+/// Event posts: the embed and the buttons (`src/render.rs`). No Discord requests or database calls.
+namespace rally
+
+/// Discord's limit for all the text of an embed.
+pub const EMBED_MAX_LENGTH: u64 = 6000
+
+priv const EMBED_RSVP_LIMIT: u64 = 20
+
+/// A new event post. The scheduler sends it with a nonce:
+/// `DiscordActions.post_message(channel, event_post(event, rsvps), .Some(nonce))`.
+/// It has no content, so it can't ping anyone.
+pub fn event_post(event: Event, rsvps: [Rsvp]) -> discord.MessageOptions {
+    discord.MessageOptions {
+        embeds: [event_embed(event, rsvps)],
+        components: event_buttons(event.id, event.status),
+    }
+}
+
+/// The change that refreshes a post. The content stays as it is.
+pub fn event_edit(event: Event, rsvps: [Rsvp]) -> discord.MessageEdit {
+    discord.MessageEdit {
+        embeds: .Some([event_embed(event, rsvps)]),
+        components: .Some(event_buttons(event.id, event.status)),
+    }
+}
+
+pub fn event_embed(event: Event, rsvps: [Rsvp]) -> discord.Embed {
+    let title = truncate_embed_text(event.title, 256)
+    let footer = "Scheduled"
+    let color: u64 = 0x57F287
+    match event.status {
+        .Scheduled => {},
+        .Ended => { footer = "Ended"; color = 0x5865F2 },
+        .Cancelled => { footer = "Cancelled"; color = 0xED4245 },
+    }
+    let timestamp = event_unix_seconds(event.starts_at)
+    let fields: Vec<discord.EmbedField> = [discord.EmbedField { name: "When", value: "<t:$timestamp:F> (<t:$timestamp:R>)", inline: false }]
+    if event.duration_minutes is .Some(minutes) {
+        if minutes > 0 {
+            fields.push(discord.EmbedField { name: "Duration", value: duration_text(minutes), inline: false })
+        }
+    }
+    if event.location is .Some(location) {
+        fields.push(discord.EmbedField { name: "Location", value: truncate_embed_text(location, 1024), inline: false })
+    }
+    fields.push(discord.EmbedField { name: "Created by", value: "<@${event.creator_id}>", inline: false })
+    fields.push(rsvp_field(rsvps, .Going, "✅ Going"))
+    fields.push(rsvp_field(rsvps, .Maybe, "❓ Maybe"))
+    fields.push(rsvp_field(rsvps, .No, "❌ Not going"))
+
+    let used = embed_text_length(title) + footer.len()
+    for field in fields { used += embed_text_length(field.name) + embed_text_length(field.value) }
+    let room = if used < EMBED_MAX_LENGTH { EMBED_MAX_LENGTH - used } else { 0 }
+    let description_limit = if room < 4096 { room } else { 4096 }
+    let description: Option<str> = .None
+    if event.description is .Some(text) { description = .Some(truncate_embed_text(text, description_limit)) }
+    discord.Embed {
+        title: .Some(title),
+        description,
+        color: .Some(color),
+        footer: .Some(discord.EmbedFooter { text: footer }),
+        fields,
+    }
+}
+
+/// The two button rows of an event post.
+pub fn event_buttons(event_id: i64, status: EventStatus) -> Vec<discord.Component> {
+    let event = ButtonEvent { id: event_id }
+    let closed = status != .Scheduled
+    [
+        discord.Component.buttons([
+            event_button(.Success, ComponentId.Rsvp { event, status: .Going }, "✅", "Going", closed),
+            event_button(.Primary, ComponentId.Rsvp { event, status: .Maybe }, "❓", "Maybe", closed),
+            event_button(.Secondary, ComponentId.Rsvp { event, status: .No }, "❌", "Not going", closed),
+            event_button(.Secondary, ComponentId.Manage { event }, "⚙️", "Manage", status == .Cancelled),
+        ]),
+        discord.Component.buttons([
+            event_button(.Secondary, ComponentId.Calendar { event }, "📅", "Add to calendar", closed),
+        ]),
+    ]
+}
+
+/// Whole seconds since 1970, rounded down.
+pub fn event_unix_seconds(t: std.time.Timestamp) -> i64 {
+    let seconds = t.ns / 1_000_000_000
+    if t.ns % 1_000_000_000 < 0 { seconds - 1 } else { seconds }
+}
+
+priv fn event_button(style: discord.ButtonStyle, id: ComponentId, emoji: str, label: str, disabled: bool)
+    -> discord.Button {
+    let button = discord.Button.new(style, id, label)
+    button.emoji = .Some(discord.Emoji { name: .Some(emoji.clone()) })
+    button.disabled = disabled
+    button
+}
+
+priv fn embed_text_length(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}
+
+/// At most `limit` characters. A cut text ends with `…`.
+priv fn truncate_embed_text(text: str, limit: u64) -> str {
+    if limit == 0 { return "" }
+    let at: u64 = 0
+    let count: u64 = 0
+    let end: u64 = 0
+    while at < text.len() {
+        if count == limit - 1 { end = at }
+        if count == limit { return "${text[0..end]}…" }
+        at += std.text.decode_char(text, at).len
+        count += 1
+    }
+    text.clone()
+}
+
+priv fn duration_text(minutes: i32) -> str {
+    let hours = minutes / 60
+    let rest = minutes % 60
+    if hours == 0 {
+        "${rest}m"
+    } else if rest == 0 {
+        "${hours}h"
+    } else {
+        "${hours}h ${rest}m"
+    }
+}
+
+/// The first 20 users with this status, in input order, and the count of all of them.
+priv fn rsvp_field(rsvps: [Rsvp], status: RsvpStatus, label: str) -> discord.EmbedField {
+    let lines: Vec<str> = []
+    let count: u64 = 0
+    for rsvp in rsvps {
+        if rsvp.status != status { continue }
+        if count < EMBED_RSVP_LIMIT { lines.push("<@${rsvp.user_id}>") }
+        count += 1
+    }
+    if count > EMBED_RSVP_LIMIT {
+        lines.push("+${count - EMBED_RSVP_LIMIT} more")
+    } else if count == 0 {
+        lines.push("-")
+    }
+    discord.EmbedField { name: "$label ($count)", value: std.text.join(lines, "\n"), inline: true }
+}

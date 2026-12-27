@@ -1,4 +1,137 @@
+/// **Add to calendar**: the reply, the `.ics` file and the Google Calendar link (`src/calendar.rs`).
+/// No Discord requests or database calls.
 namespace rally
+
+pub const CALENDAR_NOT_AN_EVENT: str = "Use this on a Rally event post."
+pub const CALENDAR_LOAD_FAILED: str = "Could not load the event. Try again."
+pub const CALENDAR_CANCELLED: str = "This event is cancelled."
+pub const CALENDAR_ENDED: str = "This event has ended."
+pub const CALENDAR_TIME_FAILED: str = "Could not export this event's time."
+
+priv const GOOGLE_TEMPLATE: str = "https://calendar.google.com/calendar/render?"
+priv const DISCORD_BUTTON_URL_LIMIT: u64 = 512
+priv const DEFAULT_DURATION_MINUTES: i32 = 60
+priv const NANOS_PER_MINUTE: i64 = 60_000_000_000
+
+/// An answer that only the person who asked sees.
+pub fn calendar_refusal(content: str) -> discord.MessageOptions {
+    discord.MessageOptions { content: content.clone(), ephemeral: true }
+}
+
+/// The answer for an event, asked for on the message `message_id` in `channel_id`. Send it with
+/// `ctx.reply(..)`. It is ephemeral. Defer with `ephemeral: true` too.
+pub fn export_reply(event: Event, channel_id: discord.ChannelId, message_id: discord.MessageId)
+    -> discord.MessageOptions {
+    let .Some(parent_id) = event.message_id else { return calendar_refusal(CALENDAR_NOT_AN_EVENT) }
+    let on_parent = channel_id == event.channel_id && message_id == parent_id
+    let on_thread = false
+    if event.thread_id is .Some(thread) {
+        if event.thread_controls_message_id is .Some(controls) {
+            on_thread = channel_id == thread && message_id == controls
+        }
+    }
+    if !on_parent && !on_thread { return calendar_refusal(CALENDAR_NOT_AN_EVENT) }
+    match event.status {
+        .Cancelled => return calendar_refusal(CALENDAR_CANCELLED),
+        .Ended => return calendar_refusal(CALENDAR_ENDED),
+        .Scheduled => {},
+    }
+    let .Some(end) = calendar_end(event) else { return calendar_refusal(CALENDAR_TIME_FAILED) }
+    let link = "https://discord.com/channels/${event.guild_id}/${event.channel_id}/$parent_id"
+    let text = "**Add to calendar** · <t:${event_unix_seconds(event.starts_at)}:F>\nOpen or import the attached `.ics` file in your calendar app."
+    if calendar_duration(event).is_none() { text.push("\nNo duration was set. The export uses 1 hour.") }
+    text.push("\nLater changes in Discord do not sync to your calendar.")
+    let reply = calendar_refusal(text)
+    reply.files.push(discord.File.new(
+        "rally-event-${event.id}.ics",
+        std.bytes.of_str(calendar_ics(event, end, parent_id, link)),
+    ))
+    if google_calendar_url(event, end, link) is .Some(url) {
+        reply.components.push(discord.Component.buttons([discord.Button.link(url, "Google Calendar")]))
+    }
+    reply
+}
+
+/// The end of the event, 60 minutes after the start if it has no duration. `.None` if it is past
+/// the last instant that a `Timestamp` holds (year 2262).
+pub fn calendar_end(event: Event) -> Option<std.time.Timestamp> {
+    let minutes = (calendar_duration(event) ?? DEFAULT_DURATION_MINUTES).to_i64()
+    if minutes > std.i64.MAX / NANOS_PER_MINUTE { return .None }
+    let length = minutes * NANOS_PER_MINUTE
+    if event.starts_at.ns > std.i64.MAX - length { return .None }
+    .Some(std.time.Timestamp { ns: event.starts_at.ns + length })
+}
+
+/// The Google Calendar link, if it fits in a link button.
+pub fn google_calendar_url(event: Event, end: std.time.Timestamp, link: str) -> Option<str> {
+    let details = link.clone()
+    if event.description is .Some(description) { details = "$description\n\n$link" }
+    let url = GOOGLE_TEMPLATE.clone()
+    url.push("action=TEMPLATE&text=")
+    push_form_encoded(mut url, event.title)
+    url.push("&dates=")
+    push_form_encoded(mut url, "${calendar_date(event.starts_at)}/${calendar_date(end)}")
+    url.push("&details=")
+    push_form_encoded(mut url, details)
+    if event.location is .Some(location) {
+        url.push("&location=")
+        push_form_encoded(mut url, location)
+    }
+    if url.len() <= DISCORD_BUTTON_URL_LIMIT { .Some(url) } else { .None }
+}
+
+/// The text of the `.ics` file.
+pub fn calendar_ics(event: Event, end: std.time.Timestamp, parent_id: discord.MessageId, link: str) -> str {
+    let lines: Vec<str> = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Rally//Discord Event//EN",
+        "BEGIN:VEVENT",
+        "UID:rally-$parent_id@rally.invalid",
+        "DTSTAMP:${calendar_date(event.updated_at)}",
+        "DTSTART:${calendar_date(event.starts_at)}",
+        "DTEND:${calendar_date(end)}",
+        "SUMMARY:${calendar_escape_text(event.title)}",
+        "URL:$link",
+    ]
+    if event.description is .Some(description) { lines.push("DESCRIPTION:${calendar_escape_text(description)}") }
+    if event.location is .Some(location) { lines.push("LOCATION:${calendar_escape_text(location)}") }
+    let out = ""
+    for line in lines { out.push(calendar_fold_line(line)) }
+    out.push("END:VEVENT\r\nEND:VCALENDAR\r\n")
+    out
+}
+
+priv fn calendar_duration(event: Event) -> Option<i32> {
+    if event.duration_minutes is .Some(minutes) {
+        if minutes > 0 { return .Some(minutes) }
+    }
+    .None
+}
+
+priv fn calendar_date(t: std.time.Timestamp) -> str {
+    std.time.format_civil(std.time.utc(t), "%Y%m%dT%H%M%SZ")
+}
+
+/// `application/x-www-form-urlencoded`, as the Rust `url` crate writes it.
+priv fn push_form_encoded(mut out: str, text: str) {
+    let hex = "0123456789ABCDEF"
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == ' ' {
+            out.push("+")
+        } else if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '*' || b == '-' || b == '.' || b == '_' {
+            out.push(text[i..i + 1])
+        } else {
+            let high = (b / 16).to_u64()
+            let low = (b % 16).to_u64()
+            out.push("%")
+            out.push(hex[high..high + 1])
+            out.push(hex[low..low + 1])
+        }
+    }
+}
 
 /// Escape iCalendar text values, including line breaks and control characters.
 pub fn calendar_escape_text(text: str) -> str {

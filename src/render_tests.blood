@@ -1,0 +1,275 @@
+namespace rally
+
+priv fn rendered_event() -> Event {
+    let starts_at = std.time.Timestamp { ns: 1_800_000_000 * 1_000_000_000 }
+    Event {
+        id: 42,
+        guild_id: discord.GuildId.new(1),
+        channel_id: discord.ChannelId.new(2),
+        message_id: .None,
+        thread_id: .None,
+        thread_controls_message_id: .None,
+        creator_id: discord.UserId.new(3),
+        title: "Raid",
+        description: .None,
+        location: .None,
+        starts_at,
+        duration_minutes: .None,
+        tz: Zone { name: "UTC", rules: time.TimeZone.utc() },
+        reminder_minutes: .None,
+        status: .Scheduled,
+        reminded_at: .None,
+        archived_at: .None,
+        created_at: starts_at,
+        updated_at: starts_at,
+    }
+}
+
+priv fn rendered_rsvp(user_id: u64, status: RsvpStatus) -> Rsvp {
+    Rsvp { event_id: 42, user_id: discord.UserId.new(user_id), status, updated_at: rendered_event().starts_at }
+}
+
+priv fn chars_in(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}
+
+priv fn repeated(text: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push(text) }
+    out
+}
+
+test "renders required fields and empty rsvps" {
+    let embed = event_embed(rendered_event(), [])
+    assert embed.title == .Some("Raid")
+    assert embed.description == .None
+    assert embed.fields == [
+        discord.EmbedField { name: "When", value: "<t:1800000000:F> (<t:1800000000:R>)", inline: false },
+        discord.EmbedField { name: "Created by", value: "<@3>", inline: false },
+        discord.EmbedField { name: "✅ Going (0)", value: "-", inline: true },
+        discord.EmbedField { name: "❓ Maybe (0)", value: "-", inline: true },
+        discord.EmbedField { name: "❌ Not going (0)", value: "-", inline: true },
+    ]
+}
+
+test "renders optional fields and duration" {
+    let minutes: Vec<i32> = [180, 90, 45]
+    let expected = ["3h", "1h 30m", "45m"]
+    for i in 0..3 {
+        let event = rendered_event()
+        event.description = .Some("Bring a map")
+        event.location = .Some("Town square")
+        event.duration_minutes = .Some(minutes[i])
+        let embed = event_embed(event, [])
+        assert embed.description == .Some("Bring a map")
+        assert embed.fields[1].name == "Duration"
+        assert embed.fields[1].value == expected[i]
+        assert embed.fields[2].name == "Location"
+        assert embed.fields[2].value == "Town square"
+    }
+}
+
+test "lists twenty rsvps in input order and counts the rest" {
+    let rsvps: Vec<Rsvp> = []
+    for i in 0..25 {
+        rsvps.push(rendered_rsvp(25 - i, .Going))
+        if i == 0 {
+            rsvps.push(rendered_rsvp(30, .Maybe))
+            rsvps.push(rendered_rsvp(31, .No))
+        }
+    }
+    let embed = event_embed(rendered_event(), rsvps)
+    assert embed.fields[2].name == "✅ Going (25)"
+    let lines = embed.fields[2].value.lines()
+    assert lines.len() == 21
+    for i in 0..20 { assert lines[i] == "<@${25 - i}>" }
+    assert lines[20] == "+5 more"
+    assert embed.fields[3].value == "<@30>"
+    assert embed.fields[4].value == "<@31>"
+}
+
+test "applies text limits on character boundaries" {
+    let event = rendered_event()
+    event.title = repeated("é", 257)
+    event.description = .Some(repeated("é", 4097))
+    event.location = .Some(repeated("é", 1025))
+    let embed = event_embed(event, [])
+    assert embed.title == .Some("${repeated("é", 255)}…")
+    assert embed.description == .Some("${repeated("é", 4095)}…")
+    assert embed.fields[1].value == "${repeated("é", 1023)}…"
+}
+
+test "reserves space for rsvps within the total embed limit" {
+    let event = rendered_event()
+    event.title = repeated("a", 256)
+    event.description = .Some(repeated("b", 4096))
+    event.location = .Some(repeated("c", 1024))
+    let rsvps: Vec<Rsvp> = []
+    let statuses: Vec<RsvpStatus> = [.Going, .Maybe, .No]
+    for status in statuses {
+        for i in 0..20 { rsvps.push(rendered_rsvp(std.u64.MAX - 19 + i, status)) }
+    }
+    let embed = event_embed(event, rsvps)
+    let description = embed.description ?? ""
+    let footer = embed.footer ?? discord.EmbedFooter {}
+    let length = chars_in(embed.title ?? "") + chars_in(description) + chars_in(footer.text)
+    for field in embed.fields { length += chars_in(field.name) + chars_in(field.value) }
+    assert length == EMBED_MAX_LENGTH
+    assert description.ends_with("…")
+    assert embed.fields[3].value.lines().len() == 20
+}
+
+test "uses distinct footers and colors" {
+    let colors = Set.new<u64>()
+    let statuses: Vec<EventStatus> = [.Scheduled, .Ended, .Cancelled]
+    let footers = ["Scheduled", "Ended", "Cancelled"]
+    for i in 0..3 {
+        let event = rendered_event()
+        event.status = statuses[i]
+        let embed = event_embed(event, [])
+        assert (embed.footer ?? discord.EmbedFooter {}).text == footers[i]
+        let color = embed.color ?? 0
+        assert colors.insert(color)
+    }
+}
+
+test "renders button ids styles emojis and disabled states" {
+    let ids: Vec<str> = ["rsvp:42:going", "rsvp:42:maybe", "rsvp:42:no", "manage:42"]
+    let labels: Vec<str> = ["Going", "Maybe", "Not going", "Manage"]
+    let emojis: Vec<str> = ["✅", "❓", "❌", "⚙️"]
+    let styles: Vec<u64> = [3, 1, 2, 2]
+    let statuses: Vec<EventStatus> = [.Scheduled, .Ended, .Cancelled]
+    let disabled: Vec<Vec<bool>> = [[false, false, false, false], [true, true, true, false], [true, true, true, true]]
+    for s in 0..3 {
+        let rows = std.json.Value.parse(std.json.encode(event_buttons(42, statuses[s])))?
+        assert rows.len() == 2
+        let calendar = rows.at(1)?.get("components")?.at(0)?
+        assert calendar.get("custom_id")?.as_str() == .Some("calendar:42")
+        assert calendar.get("label")?.as_str() == .Some("Add to calendar")
+        assert calendar.get("disabled")?.as_bool() == .Some(statuses[s] != .Scheduled)
+        let row = rows.at(0)?
+        assert row.get("type")?.as_u64() == .Some(1)
+        let buttons = row.get("components")?
+        assert buttons.len() == 4
+        for i in 0..4 {
+            let button = buttons.at(i)?
+            assert button.get("type")?.as_u64() == .Some(2)
+            assert button.get("custom_id")?.as_str() == .Some(ids[i].clone())
+            assert button.get("label")?.as_str() == .Some(labels[i].clone())
+            assert button.get("emoji")?.get("name")?.as_str() == .Some(emojis[i].clone())
+            assert button.get("style")?.as_u64() == .Some(styles[i])
+            assert button.get("disabled")?.as_bool() == .Some(disabled[s][i])
+        }
+    }
+}
+
+// The JSON below is what the Rust builders serialize for `wire_event` (recorded with serenity 0.12.5).
+// The two libraries write these defaults differently, and Discord reads them the same:
+// - serenity writes `tts: false`, `sticker_ids: []`, `attachments: []` and `enforce_nonce: false`,
+//   which are the defaults of https://discord.com/developers/docs/resources/message#create-message .
+//   It writes the embed `type: "rich"`, the only type that a bot can send.
+// - discord.blood writes `emoji.id: null`, which is how Discord marks a Unicode emoji, and
+//   `emoji.require_colons: false`, which only describes server emoji
+//   (https://discord.com/developers/docs/resources/emoji#emoji-object). It always writes
+//   `allowed_mentions`. That only filters mentions in `content`, and these messages have none.
+//   Mentions in embeds never ping.
+
+priv fn wire_event(status: EventStatus) -> Event {
+    let event = rendered_event()
+    event.title = "Raid \"night\" **bold** <@9> \\ é🎲"
+    event.description = .Some("Line 1\nLine 2 @everyone <@&5> `code`")
+    event.location = .Some("Town, square; #2")
+    event.duration_minutes = .Some(90)
+    event.status = status
+    event
+}
+
+priv fn wire_rsvps() -> Vec<Rsvp> {
+    [rendered_rsvp(3, .Going), rendered_rsvp(7, .Going), rendered_rsvp(8, .Maybe)]
+}
+
+test "event posts and edits match the Rust JSON" {
+    let statuses: Vec<EventStatus> = [.Scheduled, .Ended, .Cancelled]
+    let posts = [
+        r##"{"attachments":[],"components":[{"components":[{"custom_id":"rsvp:42:going","disabled":false,"emoji":{"name":"✅"},"label":"Going","style":3,"type":2},{"custom_id":"rsvp:42:maybe","disabled":false,"emoji":{"name":"❓"},"label":"Maybe","style":1,"type":2},{"custom_id":"rsvp:42:no","disabled":false,"emoji":{"name":"❌"},"label":"Not going","style":2,"type":2},{"custom_id":"manage:42","disabled":false,"emoji":{"name":"⚙️"},"label":"Manage","style":2,"type":2}],"type":1},{"components":[{"custom_id":"calendar:42","disabled":false,"emoji":{"name":"📅"},"label":"Add to calendar","style":2,"type":2}],"type":1}],"embeds":[{"color":5763719,"description":"Line 1\nLine 2 @everyone <@&5> `code`","fields":[{"inline":false,"name":"When","value":"<t:1800000000:F> (<t:1800000000:R>)"},{"inline":false,"name":"Duration","value":"1h 30m"},{"inline":false,"name":"Location","value":"Town, square; #2"},{"inline":false,"name":"Created by","value":"<@3>"},{"inline":true,"name":"✅ Going (2)","value":"<@3>\n<@7>"},{"inline":true,"name":"❓ Maybe (1)","value":"<@8>"},{"inline":true,"name":"❌ Not going (0)","value":"-"}],"footer":{"text":"Scheduled"},"title":"Raid \"night\" **bold** <@9> \\ é🎲","type":"rich"}],"enforce_nonce":false,"sticker_ids":[],"tts":false}"##,
+        r##"{"attachments":[],"components":[{"components":[{"custom_id":"rsvp:42:going","disabled":true,"emoji":{"name":"✅"},"label":"Going","style":3,"type":2},{"custom_id":"rsvp:42:maybe","disabled":true,"emoji":{"name":"❓"},"label":"Maybe","style":1,"type":2},{"custom_id":"rsvp:42:no","disabled":true,"emoji":{"name":"❌"},"label":"Not going","style":2,"type":2},{"custom_id":"manage:42","disabled":false,"emoji":{"name":"⚙️"},"label":"Manage","style":2,"type":2}],"type":1},{"components":[{"custom_id":"calendar:42","disabled":true,"emoji":{"name":"📅"},"label":"Add to calendar","style":2,"type":2}],"type":1}],"embeds":[{"color":5793266,"description":"Line 1\nLine 2 @everyone <@&5> `code`","fields":[{"inline":false,"name":"When","value":"<t:1800000000:F> (<t:1800000000:R>)"},{"inline":false,"name":"Duration","value":"1h 30m"},{"inline":false,"name":"Location","value":"Town, square; #2"},{"inline":false,"name":"Created by","value":"<@3>"},{"inline":true,"name":"✅ Going (2)","value":"<@3>\n<@7>"},{"inline":true,"name":"❓ Maybe (1)","value":"<@8>"},{"inline":true,"name":"❌ Not going (0)","value":"-"}],"footer":{"text":"Ended"},"title":"Raid \"night\" **bold** <@9> \\ é🎲","type":"rich"}],"enforce_nonce":false,"sticker_ids":[],"tts":false}"##,
+        r##"{"attachments":[],"components":[{"components":[{"custom_id":"rsvp:42:going","disabled":true,"emoji":{"name":"✅"},"label":"Going","style":3,"type":2},{"custom_id":"rsvp:42:maybe","disabled":true,"emoji":{"name":"❓"},"label":"Maybe","style":1,"type":2},{"custom_id":"rsvp:42:no","disabled":true,"emoji":{"name":"❌"},"label":"Not going","style":2,"type":2},{"custom_id":"manage:42","disabled":true,"emoji":{"name":"⚙️"},"label":"Manage","style":2,"type":2}],"type":1},{"components":[{"custom_id":"calendar:42","disabled":true,"emoji":{"name":"📅"},"label":"Add to calendar","style":2,"type":2}],"type":1}],"embeds":[{"color":15548997,"description":"Line 1\nLine 2 @everyone <@&5> `code`","fields":[{"inline":false,"name":"When","value":"<t:1800000000:F> (<t:1800000000:R>)"},{"inline":false,"name":"Duration","value":"1h 30m"},{"inline":false,"name":"Location","value":"Town, square; #2"},{"inline":false,"name":"Created by","value":"<@3>"},{"inline":true,"name":"✅ Going (2)","value":"<@3>\n<@7>"},{"inline":true,"name":"❓ Maybe (1)","value":"<@8>"},{"inline":true,"name":"❌ Not going (0)","value":"-"}],"footer":{"text":"Cancelled"},"title":"Raid \"night\" **bold** <@9> \\ é🎲","type":"rich"}],"enforce_nonce":false,"sticker_ids":[],"tts":false}"##,
+    ]
+    let edits = [
+        r##"{"components":[{"components":[{"custom_id":"rsvp:42:going","disabled":false,"emoji":{"name":"✅"},"label":"Going","style":3,"type":2},{"custom_id":"rsvp:42:maybe","disabled":false,"emoji":{"name":"❓"},"label":"Maybe","style":1,"type":2},{"custom_id":"rsvp:42:no","disabled":false,"emoji":{"name":"❌"},"label":"Not going","style":2,"type":2},{"custom_id":"manage:42","disabled":false,"emoji":{"name":"⚙️"},"label":"Manage","style":2,"type":2}],"type":1},{"components":[{"custom_id":"calendar:42","disabled":false,"emoji":{"name":"📅"},"label":"Add to calendar","style":2,"type":2}],"type":1}],"embeds":[{"color":5763719,"description":"Line 1\nLine 2 @everyone <@&5> `code`","fields":[{"inline":false,"name":"When","value":"<t:1800000000:F> (<t:1800000000:R>)"},{"inline":false,"name":"Duration","value":"1h 30m"},{"inline":false,"name":"Location","value":"Town, square; #2"},{"inline":false,"name":"Created by","value":"<@3>"},{"inline":true,"name":"✅ Going (2)","value":"<@3>\n<@7>"},{"inline":true,"name":"❓ Maybe (1)","value":"<@8>"},{"inline":true,"name":"❌ Not going (0)","value":"-"}],"footer":{"text":"Scheduled"},"title":"Raid \"night\" **bold** <@9> \\ é🎲","type":"rich"}]}"##,
+        r##"{"components":[{"components":[{"custom_id":"rsvp:42:going","disabled":true,"emoji":{"name":"✅"},"label":"Going","style":3,"type":2},{"custom_id":"rsvp:42:maybe","disabled":true,"emoji":{"name":"❓"},"label":"Maybe","style":1,"type":2},{"custom_id":"rsvp:42:no","disabled":true,"emoji":{"name":"❌"},"label":"Not going","style":2,"type":2},{"custom_id":"manage:42","disabled":false,"emoji":{"name":"⚙️"},"label":"Manage","style":2,"type":2}],"type":1},{"components":[{"custom_id":"calendar:42","disabled":true,"emoji":{"name":"📅"},"label":"Add to calendar","style":2,"type":2}],"type":1}],"embeds":[{"color":5793266,"description":"Line 1\nLine 2 @everyone <@&5> `code`","fields":[{"inline":false,"name":"When","value":"<t:1800000000:F> (<t:1800000000:R>)"},{"inline":false,"name":"Duration","value":"1h 30m"},{"inline":false,"name":"Location","value":"Town, square; #2"},{"inline":false,"name":"Created by","value":"<@3>"},{"inline":true,"name":"✅ Going (2)","value":"<@3>\n<@7>"},{"inline":true,"name":"❓ Maybe (1)","value":"<@8>"},{"inline":true,"name":"❌ Not going (0)","value":"-"}],"footer":{"text":"Ended"},"title":"Raid \"night\" **bold** <@9> \\ é🎲","type":"rich"}]}"##,
+        r##"{"components":[{"components":[{"custom_id":"rsvp:42:going","disabled":true,"emoji":{"name":"✅"},"label":"Going","style":3,"type":2},{"custom_id":"rsvp:42:maybe","disabled":true,"emoji":{"name":"❓"},"label":"Maybe","style":1,"type":2},{"custom_id":"rsvp:42:no","disabled":true,"emoji":{"name":"❌"},"label":"Not going","style":2,"type":2},{"custom_id":"manage:42","disabled":true,"emoji":{"name":"⚙️"},"label":"Manage","style":2,"type":2}],"type":1},{"components":[{"custom_id":"calendar:42","disabled":true,"emoji":{"name":"📅"},"label":"Add to calendar","style":2,"type":2}],"type":1}],"embeds":[{"color":15548997,"description":"Line 1\nLine 2 @everyone <@&5> `code`","fields":[{"inline":false,"name":"When","value":"<t:1800000000:F> (<t:1800000000:R>)"},{"inline":false,"name":"Duration","value":"1h 30m"},{"inline":false,"name":"Location","value":"Town, square; #2"},{"inline":false,"name":"Created by","value":"<@3>"},{"inline":true,"name":"✅ Going (2)","value":"<@3>\n<@7>"},{"inline":true,"name":"❓ Maybe (1)","value":"<@8>"},{"inline":true,"name":"❌ Not going (0)","value":"-"}],"footer":{"text":"Cancelled"},"title":"Raid \"night\" **bold** <@9> \\ é🎲","type":"rich"}]}"##,
+    ]
+    let channel = discord.ChannelId.new(2)
+    provide { discord.Live } {
+        let fake = discord.Fake.new()?
+        defer fake.close()
+        for i in 0..3 {
+            let event = wire_event(statuses[i])
+            let _ = fake.context().api().create_message(channel, event_post(event, wire_rsvps()))?
+            let sent = fake.sent()
+            assert_same_json(without_send_nonce(sent[sent.len() - 1].body), posts[i])?
+            let _ = fake.context().api().edit_message(channel, discord.MessageId.new(3), event_edit(event, wire_rsvps()))?
+            let changed = fake.sent()
+            assert_same_json(changed[changed.len() - 1].body, edits[i])?
+        }
+    }
+}
+
+test "the scheduler's post with a nonce matches the Rust JSON" {
+    assert_same_json(
+        event_post(wire_event(.Cancelled), wire_rsvps()).to_body("rsvp:42"),
+        r##"{"attachments":[],"components":[{"components":[{"custom_id":"rsvp:42:going","disabled":true,"emoji":{"name":"✅"},"label":"Going","style":3,"type":2},{"custom_id":"rsvp:42:maybe","disabled":true,"emoji":{"name":"❓"},"label":"Maybe","style":1,"type":2},{"custom_id":"rsvp:42:no","disabled":true,"emoji":{"name":"❌"},"label":"Not going","style":2,"type":2},{"custom_id":"manage:42","disabled":true,"emoji":{"name":"⚙️"},"label":"Manage","style":2,"type":2}],"type":1},{"components":[{"custom_id":"calendar:42","disabled":true,"emoji":{"name":"📅"},"label":"Add to calendar","style":2,"type":2}],"type":1}],"embeds":[{"color":15548997,"description":"Line 1\nLine 2 @everyone <@&5> `code`","fields":[{"inline":false,"name":"When","value":"<t:1800000000:F> (<t:1800000000:R>)"},{"inline":false,"name":"Duration","value":"1h 30m"},{"inline":false,"name":"Location","value":"Town, square; #2"},{"inline":false,"name":"Created by","value":"<@3>"},{"inline":true,"name":"✅ Going (2)","value":"<@3>\n<@7>"},{"inline":true,"name":"❓ Maybe (1)","value":"<@8>"},{"inline":true,"name":"❌ Not going (0)","value":"-"}],"footer":{"text":"Cancelled"},"title":"Raid \"night\" **bold** <@9> \\ é🎲","type":"rich"}],"enforce_nonce":true,"nonce":"rsvp:42","sticker_ids":[],"tts":false}"##,
+    )?
+}
+
+// `create_message` adds a random nonce, so that a retried request can't post twice. serenity sends
+// none. It changes nothing for a single request.
+priv fn without_send_nonce(body: str) -> str needs { std.test.Asserts } {
+    let parts = body.split(r#","nonce":""#)
+    assert parts.len() == 2
+    assert parts[1].ends_with(r#"","enforce_nonce":true}"#)
+    "${parts[0]}}"
+}
+
+priv fn assert_same_json(blood: str, rust: str) needs { std.test.Asserts } fails { std.json.Bad } {
+    let got = plain_json(std.json.Value.parse(blood)?)
+    let want = plain_json(std.json.Value.parse(rust)?)
+    assert got == want
+}
+
+/// Sorted by key, without the defaults that are listed above.
+fn plain_json(value: std.json.Value) -> str {
+    match value {
+        .Object { keys, values } => {
+            let members: Vec<str> = []
+            for i in 0..keys.len() {
+                let key = keys[i].clone()
+                let text = plain_json(values[i])
+                if is_default_member(key, text) { continue }
+                members.push("${std.json.encode(key)}:$text")
+            }
+            members.sort()
+            "{${std.text.join(members, ",")}}"
+        },
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(plain_json(items[i])) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        _ => value.encode(),
+    }
+}
+
+priv fn is_default_member(key: str, text: str) -> bool {
+    match key {
+        "tts" | "enforce_nonce" | "require_colons" => text == "false",
+        "sticker_ids" | "attachments" => text == "[]",
+        "type" => text == "\"rich\"",
+        "id" => text == "null",
+        "allowed_mentions" => text == r#"{"parse":["users"],"replied_user":true}"#,
+        _ => false,
+    }
+}
