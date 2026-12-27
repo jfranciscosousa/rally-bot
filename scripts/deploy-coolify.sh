@@ -27,7 +27,7 @@ trap 'rm -f "$response"' EXIT
 request() {
   local method=$1 path=$2 status
   shift 2
-  status=$(curl --silent --show-error --connect-timeout 10 --max-time 60 \
+  status=$(curl --ipv4 --silent --show-error --connect-timeout 10 --max-time 60 \
     --request "$method" --output "$response" --write-out '%{http_code}' \
     --header @<(printf 'Authorization: Bearer %s\n' "$COOLIFY_API_TOKEN") \
     --header 'Accept: application/json' --header 'Content-Type: application/json' \
