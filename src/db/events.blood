@@ -1,0 +1,339 @@
+/// Queries on `events` (`src/db/events.rs`).
+namespace rally
+
+@derive(sql.Row)
+priv struct EventRow {
+    id: i64,
+    guild_id: i64,
+    channel_id: i64,
+    message_id: Option<i64>,
+    thread_id: Option<i64>,
+    thread_controls_message_id: Option<i64>,
+    creator_id: i64,
+    title: str,
+    description: Option<str>,
+    location: Option<str>,
+    starts_at: i64,
+    duration_minutes: Option<i32>,
+    tz: str,
+    reminder_minutes: Option<i32>,
+    status: str,
+    reminded_at: Option<i64>,
+    archived_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+@derive(sql.Row, Copy)
+priv struct GoingCount {
+    event_id: i64,
+    going_count: i64,
+}
+
+@derive(sql.Row)
+priv struct ThreadSetupRow {
+    channel_id: i64,
+    thread_starter_message_id: Option<i64>,
+    creator_id: i64,
+    title: str,
+}
+
+/// What the scheduler needs to create a missing thread.
+pub struct ThreadSetup {
+    pub channel_id: discord.ChannelId,
+    pub starter_id: Option<discord.MessageId>,
+    pub creator_id: discord.UserId,
+    pub title: str,
+}
+
+// Instants are read as microseconds, so the result does not depend on DateStyle or TimeZone.
+priv const EVENT_COLUMNS: str = """
+    id, guild_id, channel_id, message_id, thread_id, thread_controls_message_id, creator_id,
+    title, description, location,
+    (extract(epoch FROM starts_at) * 1000000)::int8 AS starts_at, duration_minutes, tz,
+    reminder_minutes, status::text AS status,
+    (extract(epoch FROM reminded_at) * 1000000)::int8 AS reminded_at,
+    (extract(epoch FROM archived_at) * 1000000)::int8 AS archived_at,
+    (extract(epoch FROM created_at) * 1000000)::int8 AS created_at,
+    (extract(epoch FROM updated_at) * 1000000)::int8 AS updated_at
+    """
+
+priv fn optional_message(id: Option<i64>) -> Option<discord.MessageId> fails { DbError } {
+    if id is .Some(v) { return .Some(discord.MessageId.new(decode_snowflake(v)?)) }
+    .None
+}
+
+priv fn to_event(row: EventRow) -> Event needs { std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let thread: Option<discord.ChannelId> = if row.thread_id is .Some(id) {
+        .Some(discord.ChannelId.new(decode_snowflake(id)?))
+    } else {
+        .None
+    }
+    Event {
+        id: row.id,
+        guild_id: discord.GuildId.new(decode_snowflake(row.guild_id)?),
+        channel_id: discord.ChannelId.new(decode_snowflake(row.channel_id)?),
+        message_id: optional_message(row.message_id)?,
+        thread_id: thread,
+        thread_controls_message_id: optional_message(row.thread_controls_message_id)?,
+        creator_id: discord.UserId.new(decode_snowflake(row.creator_id)?),
+        title: row.title.clone(),
+        description: row.description.clone(),
+        location: row.location.clone(),
+        starts_at: timestamp_from_micros(row.starts_at)?,
+        duration_minutes: row.duration_minutes,
+        tz: Zone.load(row.tz)?,
+        reminder_minutes: row.reminder_minutes,
+        status: EventStatus.from_label(row.status) ?? fail sql.Error.Decode,
+        reminded_at: optional_timestamp_from_micros(row.reminded_at)?,
+        archived_at: optional_timestamp_from_micros(row.archived_at)?,
+        created_at: timestamp_from_micros(row.created_at)?,
+        updated_at: timestamp_from_micros(row.updated_at)?,
+    }
+}
+
+priv fn optional_event(row: Option<EventRow>) -> Option<Event> needs { std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    if row is .Some(r) { return .Some(to_event(r)?) }
+    .None
+}
+
+/// Runs a claiming `UPDATE ... RETURNING` and converts the rows before the commit, so that a bad
+/// row rolls the claim back. Inside a caller's transaction, this is a savepoint.
+priv fn claim(query: sql.Query) -> Vec<Event> needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    sql.tx(|mut tx: sql.Tx| -> Vec<Event> {
+        let rows = tx.returning_all<EventRow>(query)?
+        let events: Vec<Event> = []
+        for row in rows { events.push(to_event(row)?) }
+        events.sort_by(|a: Event, b: Event| -> Ordering { by_start(a, b) })
+        events
+    })?
+}
+
+priv fn by_start(a: Event, b: Event) -> Ordering {
+    if a.starts_at.ns < b.starts_at.ns { return .Less }
+    if a.starts_at.ns > b.starts_at.ns { return .Greater }
+    if a.id < b.id { return .Less }
+    if a.id > b.id { return .Greater }
+    .Equal
+}
+
+/// Inserts a scheduled event with no Discord message or thread.
+pub fn Event.insert(event: NewEvent) -> Event needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let guild = encode_snowflake(event.guild_id.get())?
+    let channel = encode_snowflake(event.channel_id.get())?
+    let creator = encode_snowflake(event.creator_id.get())?
+    let starts_at = timestamp_param(event.details.starts_at)
+    let row = sql"""
+        INSERT INTO events
+          (guild_id, channel_id, creator_id, title, description, location,
+           starts_at, duration_minutes, tz, reminder_minutes)
+        VALUES ($guild, $channel, $creator, ${event.details.title}, ${event.details.description},
+                ${event.details.location}, $starts_at, ${event.details.duration_minutes},
+                ${event.tz.name}, ${event.reminder_minutes})
+        RETURNING ${sql.frag(EVENT_COLUMNS)}
+        """.returning_one<EventRow>()?
+    to_event(row)?
+}
+
+/// One event by ID, in its server.
+pub fn Event.get(guild_id: discord.GuildId, event_id: i64) -> Option<Event> needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let guild = encode_snowflake(guild_id.get())?
+    let row = sql"SELECT ${sql.frag(EVENT_COLUMNS)} FROM events WHERE id = $event_id AND guild_id = $guild".query_opt<EventRow>()?
+    optional_event(row)?
+}
+
+/// Deletes an event whose Discord message could not be posted.
+pub fn Event.delete(guild_id: discord.GuildId, event_id: i64) needs { sql.Db } fails { sql.Error, DbError } {
+    let guild = encode_snowflake(guild_id.get())?
+    let _ = sql"DELETE FROM events WHERE id = $event_id AND guild_id = $guild".exec()?
+}
+
+/// Records the message and the optional thread after the first Discord post.
+pub fn Event.set_discord_ids(event_id: i64, message_id: discord.MessageId, thread_id: Option<discord.ChannelId>) needs { sql.Db } fails { sql.Error, DbError } {
+    let message = encode_snowflake(message_id.get())?
+    let thread: Option<i64> = if thread_id is .Some(id) { .Some(encode_snowflake(id.get())?) } else { .None }
+    let _ = sql"UPDATE events SET message_id = $message, thread_id = $thread, updated_at = now() WHERE id = $event_id".exec()?
+}
+
+/// Updates the editable fields. Clears `reminded_at` only if `starts_at` changes. `.None` if the
+/// event is missing or not scheduled.
+pub fn Event.edit(guild_id: discord.GuildId, event_id: i64, details: EventDetails) -> Option<Event> needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let guild = encode_snowflake(guild_id.get())?
+    let starts_at = timestamp_param(details.starts_at)
+    let row = sql"""
+        UPDATE events SET
+          title = ${details.title}, description = ${details.description}, location = ${details.location},
+          reminded_at = CASE WHEN starts_at IS DISTINCT FROM $starts_at::timestamptz THEN NULL ELSE reminded_at END,
+          starts_at = $starts_at, duration_minutes = ${details.duration_minutes}, updated_at = now()
+        WHERE id = $event_id AND guild_id = $guild AND status = 'scheduled'
+        RETURNING ${sql.frag(EVENT_COLUMNS)}
+        """.returning_opt<EventRow>()?
+    optional_event(row)?
+}
+
+/// Cancels the event. `.None` if it is missing or already cancelled.
+pub fn Event.cancel(guild_id: discord.GuildId, event_id: i64) -> Option<Event> needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let guild = encode_snowflake(guild_id.get())?
+    let row = sql"""
+        UPDATE events SET status = 'cancelled', updated_at = now()
+        WHERE id = $event_id AND guild_id = $guild AND status <> 'cancelled'
+        RETURNING ${sql.frag(EVENT_COLUMNS)}
+        """.returning_opt<EventRow>()?
+    optional_event(row)?
+}
+
+/// Posted scheduled events that have not finished, in start order, with their Going counts.
+pub fn Event.list_upcoming(guild_id: discord.GuildId, now: std.time.Timestamp, limit: i64) -> Vec<UpcomingEvent> needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let guild = encode_snowflake(guild_id.get())?
+    let now_text = timestamp_param(now)
+    let rows = sql"""
+        SELECT ${sql.frag(EVENT_COLUMNS)} FROM events
+        WHERE guild_id = $guild AND status = 'scheduled' AND message_id IS NOT NULL
+          AND starts_at + coalesce(duration_minutes, 0) * interval '1 minute' > $now_text::timestamptz
+        ORDER BY events.starts_at, id
+        LIMIT $limit
+        """.query_as<EventRow>()?
+    let events: Vec<Event> = []
+    for row in rows { events.push(to_event(row)?) }
+    // `sql.list` refuses an empty list.
+    if events.is_empty() { return [] }
+    let ids = [event.id for event in events]
+    let counts = sql"""
+        SELECT event_id, count(*) AS going_count FROM rsvps
+        WHERE event_id IN ${sql.list(ids)} AND status = 'going'
+        GROUP BY event_id
+        """.query_as<GoingCount>()?
+    let out: Vec<UpcomingEvent> = []
+    for event in move events {
+        let going_count: i64 = 0
+        for count in counts {
+            if count.event_id == event.id { going_count = count.going_count }
+        }
+        out.push(UpcomingEvent { event, going_count })
+    }
+    out
+}
+
+/// Claims due reminders and sets `reminded_at`. Reminders more than an hour late get `skip_late`.
+pub fn Event.claim_due_reminders(now: std.time.Timestamp, limit: i64) -> Vec<DueReminder> needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let now_text = timestamp_param(now)
+    let events = claim(sql"""
+        UPDATE events SET reminded_at = $now_text
+        WHERE id IN (
+          SELECT id FROM events
+          WHERE status = 'scheduled' AND reminder_minutes IS NOT NULL
+            AND reminded_at IS NULL AND thread_id IS NOT NULL
+            AND starts_at - reminder_minutes * interval '1 minute' <= $now_text::timestamptz
+          ORDER BY starts_at, id
+          LIMIT $limit
+          FOR UPDATE SKIP LOCKED)
+        RETURNING ${sql.frag(EVENT_COLUMNS)}
+        """)?
+    let due: Vec<DueReminder> = []
+    for event in move events {
+        let minutes = (event.reminder_minutes ?? 0).to_i64()
+        // In microseconds, because a large reminder overflows nanoseconds.
+        let late_us = now.ns / 1000 - event.starts_at.ns / 1000 + minutes * 60_000_000
+        due.push(DueReminder { event, skip_late: late_us > 3_600_000_000 })
+    }
+    due
+}
+
+/// Claims scheduled events past their start plus duration and sets them to ended. A missing
+/// duration is zero.
+pub fn Event.claim_due_endings(now: std.time.Timestamp, limit: i64) -> Vec<Event> needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let now_text = timestamp_param(now)
+    claim(sql"""
+        UPDATE events SET status = 'ended', updated_at = $now_text
+        WHERE id IN (
+          SELECT id FROM events
+          WHERE status = 'scheduled'
+            AND starts_at + coalesce(duration_minutes, 0) * interval '1 minute' <= $now_text::timestamptz
+          ORDER BY starts_at, id
+          LIMIT $limit
+          FOR UPDATE SKIP LOCKED)
+        RETURNING ${sql.frag(EVENT_COLUMNS)}
+        """)?
+}
+
+/// Claims unarchived, not cancelled events 24 hours after their start and sets `archived_at`.
+pub fn Event.claim_due_archives(now: std.time.Timestamp, limit: i64) -> Vec<Event> needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let now_text = timestamp_param(now)
+    claim(sql"""
+        UPDATE events SET archived_at = $now_text
+        WHERE id IN (
+          SELECT id FROM events
+          WHERE archived_at IS NULL AND status <> 'cancelled'
+            AND thread_id IS NOT NULL
+            AND starts_at + interval '24 hours' <= $now_text::timestamptz
+          ORDER BY starts_at, id
+          LIMIT $limit
+          FOR UPDATE SKIP LOCKED)
+        RETURNING ${sql.frag(EVENT_COLUMNS)}
+        """)?
+}
+
+pub fn Event.list_missing_threads(limit: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    sql.column<i64>(sql"""
+        SELECT id FROM events
+        WHERE thread_id IS NULL AND message_id IS NOT NULL AND status = 'scheduled'
+        ORDER BY events.updated_at, id
+        LIMIT $limit
+        """)?
+}
+
+/// Locks an event that has no thread. Call it in a transaction: the lock lasts until its end.
+pub fn Event.claim_missing_thread(event_id: i64) -> Option<ThreadSetup> needs { sql.Db } fails { sql.Error, DbError } {
+    let found = sql"""
+        SELECT channel_id, thread_starter_message_id, creator_id, title FROM events
+        WHERE id = $event_id AND thread_id IS NULL AND message_id IS NOT NULL AND status = 'scheduled'
+        FOR UPDATE SKIP LOCKED
+        """.query_opt<ThreadSetupRow>()?
+    let .Some(row) = found else { return .None }
+    .Some(ThreadSetup {
+        channel_id: discord.ChannelId.new(decode_snowflake(row.channel_id)?),
+        starter_id: optional_message(row.thread_starter_message_id)?,
+        creator_id: discord.UserId.new(decode_snowflake(row.creator_id)?),
+        title: row.title.clone(),
+    })
+}
+
+pub fn Event.list_missing_thread_controls(now: std.time.Timestamp, limit: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let now_text = timestamp_param(now)
+    sql.column<i64>(sql"""
+        SELECT id FROM events
+        WHERE thread_id IS NOT NULL AND message_id IS NOT NULL
+          AND thread_controls_message_id IS NULL AND status = 'scheduled'
+          AND starts_at + coalesce(duration_minutes, 0) * interval '1 minute' > $now_text::timestamptz
+        ORDER BY events.updated_at, id
+        LIMIT $limit
+        """)?
+}
+
+/// Locks an event while its posts are refreshed. Call it in a transaction.
+pub fn Event.lock_event_posts(event_id: i64) -> Option<Event> needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let row = sql"SELECT ${sql.frag(EVENT_COLUMNS)} FROM events WHERE id = $event_id FOR NO KEY UPDATE".query_opt<EventRow>()?
+    optional_event(row)?
+}
+
+/// Locks an event that has a thread but no controls message. Call it in a transaction.
+pub fn Event.claim_thread_event_post(event_id: i64) -> Option<Event> needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let row = sql"""
+        SELECT ${sql.frag(EVENT_COLUMNS)} FROM events
+        WHERE id = $event_id AND thread_id IS NOT NULL AND message_id IS NOT NULL
+          AND thread_controls_message_id IS NULL AND status = 'scheduled'
+        FOR UPDATE SKIP LOCKED
+        """.query_opt<EventRow>()?
+    optional_event(row)?
+}
+
+pub fn Event.record_thread_controls_attempt(event_id: i64, message_id: Option<discord.MessageId>) needs { sql.Db } fails { sql.Error, DbError } {
+    let message: Option<i64> = if message_id is .Some(id) { .Some(encode_snowflake(id.get())?) } else { .None }
+    let _ = sql"UPDATE events SET thread_controls_message_id = $message, updated_at = clock_timestamp() WHERE id = $event_id".exec()?
+}
+
+pub fn Event.record_thread_attempt(event_id: i64, starter_id: Option<discord.MessageId>, thread_id: Option<discord.ChannelId>) needs { sql.Db } fails { sql.Error, DbError } {
+    let starter: Option<i64> = if starter_id is .Some(id) { .Some(encode_snowflake(id.get())?) } else { .None }
+    let thread: Option<i64> = if thread_id is .Some(id) { .Some(encode_snowflake(id.get())?) } else { .None }
+    let _ = sql"UPDATE events SET thread_starter_message_id = $starter, thread_id = $thread, updated_at = clock_timestamp() WHERE id = $event_id".exec()?
+}

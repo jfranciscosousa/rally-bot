@@ -1,0 +1,49 @@
+/// Queries on `rsvps` (`src/db/rsvps.rs`).
+namespace rally
+
+@derive(sql.Row)
+priv struct RsvpRow {
+    event_id: i64,
+    user_id: i64,
+    status: str,
+    updated_at: i64,
+}
+
+priv const RSVP_COLUMNS: str = "event_id, user_id, status::text AS status, (extract(epoch FROM rsvps.updated_at) * 1000000)::int8 AS updated_at"
+
+priv fn to_rsvp(row: RsvpRow) -> Rsvp fails { sql.Error, DbError } {
+    let status = RsvpStatus.from_value(row.status) ?? fail sql.Error.Decode
+    Rsvp {
+        event_id: row.event_id,
+        user_id: discord.UserId.new(decode_snowflake(row.user_id)?),
+        status,
+        updated_at: timestamp_from_micros(row.updated_at)?,
+    }
+}
+
+/// Saves the user's response and refreshes `updated_at`. `.None` if the event is not scheduled in
+/// this server.
+pub fn Rsvp.upsert(guild_id: discord.GuildId, event_id: i64, user_id: discord.UserId, status: RsvpStatus) -> Option<Rsvp> needs { sql.Db } fails { sql.Error, DbError } {
+    let guild = encode_snowflake(guild_id.get())?
+    let user = encode_snowflake(user_id.get())?
+    let label = status.to_value()
+    let row = sql"""
+        INSERT INTO rsvps (event_id, user_id, status)
+        SELECT id, $user::int8, $label::rsvp_status FROM events
+        WHERE id = $event_id AND guild_id = $guild AND status = 'scheduled' FOR SHARE
+        ON CONFLICT (event_id, user_id)
+        DO UPDATE SET status = EXCLUDED.status, updated_at = now()
+        RETURNING ${sql.frag(RSVP_COLUMNS)}
+        """.returning_opt<RsvpRow>()?
+    if row is .Some(r) { return .Some(to_rsvp(r)?) }
+    .None
+}
+
+/// All RSVPs of one event, in a stable order. Not scoped by server: the caller must have read the
+/// event through its server first.
+pub fn Rsvp.list(event_id: i64) -> Vec<Rsvp> needs { sql.Db } fails { sql.Error, DbError } {
+    let rows = sql"SELECT ${sql.frag(RSVP_COLUMNS)} FROM rsvps WHERE event_id = $event_id ORDER BY rsvps.updated_at, user_id".query_as<RsvpRow>()?
+    let out: Vec<Rsvp> = []
+    for row in rows { out.push(to_rsvp(row)?) }
+    out
+}

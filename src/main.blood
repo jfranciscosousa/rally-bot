@@ -3,8 +3,8 @@ namespace rally
 
 /// Every `provide` is here, because Blood allows layers only in `main` and tests.
 ///
-/// It checks the database and the tzdata, then connects to Discord. It handles no events yet:
-/// migrations, commands, button handlers, the scheduler and the web server are still to come.
+/// It migrates the database and checks the tzdata, then connects to Discord. It handles no events yet:
+/// commands, button handlers, the scheduler and the web server are still to come.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         match (std.sys.Env.arg(0), std.sys.Env.arg(1)) {
@@ -18,13 +18,21 @@ pub fn main() -> u8 {
         let _ = Zone.load("Europe/Lisbon") catch {
             ZoneError.Unknown(name) => return stop("Load the timezone $name: tzdata is missing"),
         }
-        let pool = sql.pg.Pool.open_url(config.database_url.expose()) catch {
+        let pool_config = database_pool_config(config.database_url.expose()) catch {
+            e => return stop("Invalid configuration: DATABASE_URL is not a supported postgres:// URL ($e)")
+        }
+        let pool = sql.pg.Pool.open(pool_config) catch {
             e => return stop("Connect to Postgres: $e")
         }
         defer pool.close()
         provide { sql.pg.Pooled(pool) } {
-            try { check_database()? } catch {
-                e => return stop("Connect to Postgres: $e")
+            try { let _ = migrate_database()? } catch {
+                BaselineError.IncompleteSqlxSchema { successful } =>
+                    return stop("Run migrations: ${BaselineError.IncompleteSqlxSchema { successful }.message()}"),
+                e => {
+                    let detail = if pool.last_server_error() is .Some(server) { server.message.clone() } else { "" }
+                    return stop("Connect to Postgres and run migrations: $e $detail")
+                }
             }
         }
         provide { discord.Live } {
@@ -46,8 +54,4 @@ priv fn healthcheck() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     }
     let request = http.ClientRequest.get("http://127.0.0.1:$port/health")
     stop("healthcheck is not implemented yet: ${request.url}")
-}
-
-priv fn check_database() needs { sql.Db } fails { sql.Error } {
-    let _ = sql"SELECT 1::bigint".scalar<i64>()?
 }

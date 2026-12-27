@@ -1,0 +1,20 @@
+/// Conversions between Postgres values and Rally's types.
+namespace rally
+
+/// The bound form of an instant. Postgres holds microseconds, so the rest is dropped.
+pub fn timestamp_param(t: std.time.Timestamp) -> str {
+    let below = t.ns % 1000
+    let floored = if below < 0 { t.ns - below - 1000 } else { t.ns - below }
+    std.time.format_rfc3339(std.time.Timestamp { ns: floored })
+}
+
+/// Reads microseconds since 1970, as `(extract(epoch FROM column) * 1000000)::int8` returns them.
+pub fn timestamp_from_micros(us: i64) -> std.time.Timestamp fails { sql.Error } {
+    if us > std.i64.MAX / 1000 || us < std.i64.MIN / 1000 { fail sql.Error.Decode }
+    std.time.Timestamp { ns: us * 1000 }
+}
+
+pub fn optional_timestamp_from_micros(us: Option<i64>) -> Option<std.time.Timestamp> fails { sql.Error } {
+    if us is .Some(v) { return .Some(timestamp_from_micros(v)?) }
+    .None
+}

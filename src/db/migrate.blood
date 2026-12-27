@@ -1,0 +1,67 @@
+/// Startup migrations. Blood cannot embed files, so this repeats `migrations/*.sql` byte for byte;
+/// a test compares them. `sql.migrate` stores a checksum of each script, so never edit one that
+/// has shipped.
+namespace rally
+
+pub fn migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 1, name: "init", up: r#"CREATE TYPE event_status AS ENUM ('scheduled', 'ended', 'cancelled');
+CREATE TYPE rsvp_status  AS ENUM ('going', 'maybe', 'no');
+
+CREATE TABLE guild_settings (
+  guild_id                 BIGINT PRIMARY KEY,
+  events_channel_id        BIGINT,
+  default_tz               TEXT NOT NULL DEFAULT 'Europe/Lisbon',
+  default_reminder_minutes INT  DEFAULT 60,           -- NULL = none
+  updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE events (
+  id               BIGSERIAL PRIMARY KEY,
+  guild_id         BIGINT NOT NULL,
+  channel_id       BIGINT NOT NULL,
+  message_id       BIGINT,
+  thread_id        BIGINT,
+  creator_id       BIGINT NOT NULL,
+  title            TEXT NOT NULL,
+  description      TEXT,
+  location         TEXT,
+  starts_at        TIMESTAMPTZ NOT NULL,
+  duration_minutes INT,
+  tz               TEXT NOT NULL,
+  reminder_minutes INT,
+  status           event_status NOT NULL DEFAULT 'scheduled',
+  reminded_at      TIMESTAMPTZ,
+  archived_at      TIMESTAMPTZ,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX events_due ON events (status, starts_at);
+
+CREATE TABLE rsvps (
+  event_id   BIGINT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  user_id    BIGINT NOT NULL,
+  status     rsvp_status NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (event_id, user_id)
+);
+"# },
+        sql.Migration { version: 2, name: "thread_controls", up: r#"ALTER TABLE events ADD COLUMN thread_controls_message_id BIGINT;
+"# },
+        sql.Migration { version: 3, name: "thread_starter", up: r#"ALTER TABLE events ADD COLUMN thread_starter_message_id BIGINT;
+"# },
+    ]
+}
+
+/// Any fixed number that only Rally's migrator locks.
+priv const MIGRATION_LOCK: i64 = 7_242_559
+
+/// Baselines a database that SQLx migrated, then applies the pending migrations. An advisory lock
+/// lets two starting instances take turns, as SQLx did. Needs a second pool connection.
+pub fn migrate_database() -> u64 needs { sql.Db } fails { sql.Error, BaselineError } {
+    sql.tx(|mut lock: sql.Tx| -> u64 {
+        let _ = lock.exec(sql"SELECT pg_advisory_xact_lock($MIGRATION_LOCK)")?
+        baseline_sqlx_schema()?
+        sql.migrate(migrations())?
+    })?
+}

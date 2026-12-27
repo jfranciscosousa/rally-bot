@@ -22,6 +22,11 @@ Blood (namespace `rally`; tests are in sibling `*_tests.blood` files):
 - `src/zone.blood`: Timezones.
 - `src/component_id.blood`: Button IDs.
 - `src/discord_actions.blood`: The Discord requests of the scheduler.
+- `src/db/pool.blood`: Pool limits.
+- `src/db/settings.blood`, `src/db/events.blood`, `src/db/rsvps.blood`: Queries and scheduler claims.
+- `src/db/convert.blood`: Timestamp conversion.
+- `src/db/migrate.blood`: Startup migrations. It repeats `migrations/*.sql`.
+- `src/db/baseline.blood`: One-time switch from SQLx. Delete it after production has switched.
 
 Rust reference:
 
@@ -56,7 +61,8 @@ Rust reference:
 - Put each `provide` in `main` or in a test.
 - Do not print the token or the database URL.
 - Use Discord ID types in the code and `i64` in PostgreSQL. Convert with `encode_snowflake` and `decode_snowflake`.
-- Add a new migration for each schema change. Do not edit a migration that is on `master`.
+- Add a new migration for each schema change, in `migrations/` and in `src/db/migrate.blood`. Do not edit a migration that is on `master`.
+- To run several queries in one transaction, wrap the calls in `sql.tx` and `provide { sql.InTx(tx.id()) }`. A query that locks a row needs this.
 - `unwired_export` is off in `blood-lint.json` during the port. Turn it on when the port is complete.
 
 ## Set up
@@ -89,7 +95,7 @@ Copy `.env.example` to `.env` and set `DISCORD_TOKEN`. Then run `mise run dev`. 
 
 ## Checks
 
-All of these must pass before you commit. `mise run check` runs them:
+All of these must pass before you commit. `mise run check` runs them. The database tests need `DATABASE_URL`, and a user that can create databases:
 
 ```sh
 blood check

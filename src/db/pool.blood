@@ -1,0 +1,18 @@
+/// The connection pool, with the limits of the Rust `PgPoolOptions` (SQLx defaults, 5 connections).
+namespace rally
+
+/// `database_url` can hold a password, so never print it. Unlike SQLx, `pg.Config.from_url`
+/// rejects unknown URL parameters and does not read `PG*` variables or `.pgpass`.
+pub fn database_pool_config(database_url: str) -> sql.pg.PoolConfig fails { sql.Error } {
+    let config = pg.Config.from_url(database_url) catch { _ => fail sql.Error.Usage }
+    sql.pg.PoolConfig {
+        // The connect timeout is 10 s, unless the URL has `connect_timeout`.
+        pg: config,
+        max_size: 5,
+        acquire_timeout_ms: 30_000,
+        idle_ttl_ns: 600_000_000_000,
+        max_lifetime_ns: 1_800_000_000_000,
+        // Replaces connections that a Postgres restart closed.
+        test_on_checkout: true,
+    }
+}

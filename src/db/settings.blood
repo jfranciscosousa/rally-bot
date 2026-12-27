@@ -1,0 +1,60 @@
+/// Queries on `guild_settings` (`src/db/settings.rs`).
+namespace rally
+
+@derive(sql.Row)
+priv struct SettingsRow {
+    guild_id: i64,
+    events_channel_id: Option<i64>,
+    default_tz: str,
+    default_reminder_minutes: Option<i32>,
+    updated_at: i64,
+}
+
+priv const SETTINGS_COLUMNS: str = "guild_id, events_channel_id, default_tz, default_reminder_minutes, (extract(epoch FROM updated_at) * 1000000)::int8 AS updated_at"
+
+priv fn to_settings(row: SettingsRow) -> GuildSettings needs { std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let channel: Option<discord.ChannelId> = if row.events_channel_id is .Some(id) {
+        .Some(discord.ChannelId.new(decode_snowflake(id)?))
+    } else {
+        .None
+    }
+    GuildSettings {
+        guild_id: discord.GuildId.new(decode_snowflake(row.guild_id)?),
+        events_channel_id: channel,
+        default_tz: Zone.load(row.default_tz)?,
+        default_reminder_minutes: row.default_reminder_minutes,
+        updated_at: timestamp_from_micros(row.updated_at)?,
+    }
+}
+
+/// Reads the settings, or inserts a row with the schema defaults if there is none.
+pub fn GuildSettings.get_or_create(guild_id: discord.GuildId) -> GuildSettings needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let guild = encode_snowflake(guild_id.get())?
+    let _ = sql"INSERT INTO guild_settings (guild_id) VALUES ($guild) ON CONFLICT DO NOTHING".exec()?
+    let row = sql"SELECT ${sql.frag(SETTINGS_COLUMNS)} FROM guild_settings WHERE guild_id = $guild".query_one<SettingsRow>()?
+    to_settings(row)?
+}
+
+/// Saves only the settings in `patch` and returns the row. A new row gets the schema defaults for
+/// the rest.
+pub fn GuildSettings.upsert(guild_id: discord.GuildId, patch: SettingsPatch) -> GuildSettings needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let guild = encode_snowflake(guild_id.get())?
+    let channel: Option<i64> = if patch.events_channel_id is .Some(id) { .Some(encode_snowflake(id.get())?) } else { .None }
+    let tz: Option<str> = if patch.default_tz is .Some(zone) { .Some(zone.name.clone()) } else { .None }
+    let set_reminder = patch.default_reminder_minutes.is_some()
+    let reminder: Option<i32> = if patch.default_reminder_minutes is .Some(value) { value } else { .None }
+    let row = sql"""
+        INSERT INTO guild_settings AS g
+          (guild_id, events_channel_id, default_tz, default_reminder_minutes)
+        VALUES ($guild, $channel, COALESCE($tz::text, 'Europe/Lisbon'),
+                CASE WHEN $set_reminder::bool THEN $reminder::int4 ELSE 60 END)
+        ON CONFLICT (guild_id) DO UPDATE SET
+          events_channel_id = COALESCE($channel::int8, g.events_channel_id),
+          default_tz = COALESCE($tz::text, g.default_tz),
+          default_reminder_minutes =
+            CASE WHEN $set_reminder::bool THEN $reminder::int4 ELSE g.default_reminder_minutes END,
+          updated_at = now()
+        RETURNING ${sql.frag(SETTINGS_COLUMNS)}
+        """.returning_one<SettingsRow>()?
+    to_settings(row)?
+}
