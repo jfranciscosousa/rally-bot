@@ -1,0 +1,142 @@
+/// Creation of an event and its posts.
+namespace rally
+
+/// Open the event form with the selected timezone and reminder, or the guild defaults.
+@derive(discord.SlashCommand)
+@discord.SlashCommand(name: "event", guild_only)
+pub struct EventCommand {
+    /// IANA timezone for this event
+    @discord.SlashCommand(autocomplete)
+    pub timezone: Option<str>,
+    /// Reminder before this event
+    pub reminder: Option<ReminderChoice>,
+}
+
+pub fn EventCommand.run(c: EventCommand, ctx: discord.Context)
+    needs { discord.Io, sql.Db, Timezones, std.sys.Fs, std.sys.Clock } fails { discord.Error, sql.Error, DbError, ZoneError } {
+    let guild = ctx.guild_id()?
+    let settings = GuildSettings.get_or_create(guild)?
+    let .Some(channel) = settings.events_channel_id else {
+        ctx.reply("An admin must run `/settings` first.", ephemeral: true)?
+        return
+    }
+    let zone = if c.timezone is .Some(name) {
+        if !Timezones.contains(name) {
+            ctx.reply("Unknown timezone: $name", ephemeral: true)?
+            return
+        }
+        name.clone()
+    } else { settings.default_tz.name.clone() }
+    let reminder = if c.reminder is .Some(choice) { choice.minutes() } else { settings.default_reminder_minutes }
+    EventForm.open(ctx, .Create(CreateOptions { guild, channel, zone: move zone, reminder }), EventInput {})?
+}
+
+pub fn submit_create(ctx: discord.Context, cache: RetryCache, options: CreateOptions, input: EventInput)
+    needs { discord.Io, sql.Db, DiscordActions, Timezones, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.Log }
+    fails { discord.Error, ZoneError } {
+    if !Timezones.contains(options.zone) {
+        ctx.reply("This form expired. Run /event again.", ephemeral: true)?
+        return
+    }
+    let zone = Zone.load(options.zone)?
+    let creator = ctx.user()?.id
+    let source = ctx.interaction()?.id
+    let details = parse_event_details(input, zone, std.sys.Clock.wall()) catch {
+        error => {
+            cache.remember(creator, source, options, input, std.sys.Clock.now())
+            ctx.reply(discord.MessageOptions {
+                content: error.message(),
+                components: [.buttons([discord.Button.new(.Primary, ComponentId.Retry { interaction: ButtonRetry { id: source.get() } }, "Try again")])],
+            }, ephemeral: true)?
+            return
+        },
+    }
+    ctx.defer_reply(ephemeral: true)?
+    let new_event = NewEvent {
+        guild_id: options.guild, channel_id: options.channel, creator_id: creator,
+        details: move details, tz: move zone, reminder_minutes: options.reminder,
+    }
+    let event: Option<Event> = try { .Some(Event.insert(new_event)?) } catch {
+        ZoneError.Unknown(_) => create_step_failed("insert", "Unknown stored timezone"),
+        DbError.InvalidSnowflake(id) => create_step_failed("insert", "Invalid Discord ID $id"),
+        DbError.InvalidStoredSnowflake(id) => create_step_failed("insert", "Invalid stored Discord ID $id"),
+        e => create_step_failed("insert", "$e"),
+    }
+    let .Some(saved) = event else { return ctx.edit_reply(CREATE_FAILED)? }
+    let link = publish_event(ctx, saved)
+    let .Some(url) = link else {
+        Event.delete(saved.guild_id, saved.id) catch {
+            DbError.InvalidSnowflake(id) => std.Log.error("Could not delete event ${saved.id}: invalid Discord ID $id"),
+            DbError.InvalidStoredSnowflake(id) => std.Log.error("Could not delete event ${saved.id}: invalid stored Discord ID $id"),
+            e => std.Log.error("Could not delete event ${saved.id}: $e"),
+        }
+        return ctx.edit_reply(CREATE_FAILED)?
+    }
+    ctx.edit_reply("Event created: $url") catch {
+        e => {
+            std.Log.error("Could not send event ${saved.id} confirmation: ${discord_detail(e)}")
+            ctx.edit_reply(CREATE_FAILED)?
+        },
+    }
+}
+
+priv const CREATE_FAILED: str = "Could not create the event. Try again."
+
+priv fn create_step_failed<T>(step: str, reason: str) -> Option<T> needs { std.Log } {
+    std.Log.error("Could not $step event: $reason")
+    .None
+}
+
+priv fn publish_event(ctx: discord.Context, event: Event) -> Option<str>
+    needs { discord.Io, sql.Db, DiscordActions, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.Log } {
+    let rsvp = Rsvp.upsert(event.guild_id, event.id, event.creator_id, .Going) catch {
+        DbError.InvalidSnowflake(id) => return create_step_failed("save creator RSVP for", "Invalid Discord ID $id"),
+        DbError.InvalidStoredSnowflake(id) => return create_step_failed("save creator RSVP for", "Invalid stored Discord ID $id"),
+        e => return create_step_failed("save creator RSVP for", "$e"),
+    }
+    let .Some(going) = rsvp else { return create_step_failed("save creator RSVP for", "Event is no longer scheduled") }
+    let message = DiscordActions.post_message(event.channel_id, event_post(event, [going]), .None) catch {
+        e => return create_step_failed("post", "$e"),
+    }
+    let saved = try { Event.set_discord_ids(event.id, message, .None)?; true } catch {
+        DbError.InvalidSnowflake(id) => { std.Log.error("Could not save event ${event.id} message ID: invalid Discord ID $id"); false },
+        DbError.InvalidStoredSnowflake(id) => { std.Log.error("Could not save event ${event.id} message ID: invalid stored Discord ID $id"); false },
+        e => { std.Log.error("Could not save event ${event.id} message ID: $e"); false },
+    }
+    if !saved {
+        ctx.api().delete_message(event.channel_id, message) catch {
+            err => std.Log.error("Could not delete event ${event.id} message $message: ${discord_detail(err)}"),
+        }
+        return .None
+    }
+    let link = event_url(event, message)
+    let thread_ok = try { setup_thread(event.id)?; true } catch {
+        DbError.InvalidSnowflake(id) => thread_failed(event.id, "set up", "Invalid Discord ID $id"),
+        DbError.InvalidStoredSnowflake(id) => thread_failed(event.id, "set up", "Invalid stored Discord ID $id"),
+        ActionError.ThreadAlreadyCreated => thread_failed(event.id, "set up", "Thread already created"),
+        ActionError.Failed(reason) => thread_failed(event.id, "set up", reason),
+        std.tasks.Timeout {} => thread_failed(event.id, "set up", "Discord request timed out"),
+        e => thread_failed(event.id, "set up", "$e"),
+    }
+    if thread_ok {
+        let _ = try { post_thread_event(event.id)?; true } catch {
+            DbError.InvalidSnowflake(id) => thread_failed(event.id, "post in", "Invalid Discord ID $id"),
+            DbError.InvalidStoredSnowflake(id) => thread_failed(event.id, "post in", "Invalid stored Discord ID $id"),
+            ZoneError.Unknown(_) => thread_failed(event.id, "post in", "Unknown stored timezone"),
+            ActionError.ThreadAlreadyCreated => thread_failed(event.id, "post in", "Thread already created"),
+            ActionError.Failed(reason) => thread_failed(event.id, "post in", reason),
+            std.tasks.Timeout {} => thread_failed(event.id, "post in", "Discord request timed out"),
+            e => thread_failed(event.id, "post in", "$e"),
+        }
+    }
+    .Some(move link)
+}
+
+priv fn thread_failed(id: i64, step: str, reason: str) -> bool needs { std.Log } {
+    std.Log.warn("Could not $step event $id thread: $reason")
+    false
+}
+
+priv fn event_url(event: Event, message: discord.MessageId) -> str {
+    "https://discord.com/channels/${event.guild_id}/${event.channel_id}/$message"
+}

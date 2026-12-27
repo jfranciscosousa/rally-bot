@@ -17,25 +17,22 @@ priv const HEALTH_DB_TIMEOUT_MS: u64 = 2_000
 
 /// True if `SELECT 1` succeeds within 2 seconds. A reused connection stays open.
 pub fn database_answers(pool: sql.pg.Pool) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.tasks.Tasks } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
     try { with_timeout(std.time.millis(HEALTH_DB_TIMEOUT_MS.to_i64())) { select_one(pool) } } catch {
-        std.tasks.Timeout {} => false,
+        std.tasks.Timeout {} => { std.Log.warn("Health check database query timed out"); false },
     }
 }
 
 priv fn select_one(pool: sql.pg.Pool) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log } {
     let lease = pool.acquire() catch {
         e => {
-            std.sys.Stdio.eprintln("Health check: no database connection: $e")
+            std.Log.warn("Health check: no database connection: $e")
             return false
         },
     }
-    if (try lease.conn.simple_query("SELECT 1")) is .Ok(_) {
-        pool.release(move lease)
-        true
-    } else {
-        pool.discard(move lease)
-        false
+    match (try lease.conn.simple_query("SELECT 1")) {
+        .Ok(_) => { pool.release(move lease); true },
+        .Err(e) => { pool.discard(move lease); std.Log.warn("Health check database query failed: $e"); false },
     }
 }

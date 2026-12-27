@@ -1,0 +1,34 @@
+namespace rally
+
+@derive(discord.SlashCommand)
+@discord.SlashCommand(menu: .Message, name: "Add to calendar", guild_only)
+pub struct AddToCalendar { pub message: discord.Message }
+
+pub fn AddToCalendar.run(c: AddToCalendar, ctx: discord.Context)
+    needs { discord.Io, sql.Db, std.sys.Fs, std.Log } fails { discord.Error } {
+    ctx.defer_reply(ephemeral: true)?
+    let i = ctx.interaction()?
+    // The bot's user ID is the application ID.
+    if c.message.author.id.get() == i.application_id.get() && event_id_from_post(c.message) is .Some(id) {
+        return ctx.reply(calendar_for_message(i.guild_id, id, c.message))?
+    }
+    ctx.reply(calendar_refusal(CALENDAR_NOT_AN_EVENT))?
+}
+
+pub fn handle_calendar(ctx: discord.Context, id: i64)
+    needs { discord.Io, sql.Db, std.sys.Fs, std.Log } fails { discord.Error } {
+    ctx.defer_reply(ephemeral: true)?
+    let i = ctx.interaction()?
+    let .Some(message) = i.message else { return ctx.reply(calendar_refusal(CALENDAR_NOT_AN_EVENT))? }
+    ctx.reply(calendar_for_message(i.guild_id, id, message))?
+}
+
+priv fn calendar_for_message(guild: Option<discord.GuildId>, id: i64, message: discord.Message) -> discord.MessageOptions
+    needs { sql.Db, std.sys.Fs, std.Log } {
+    let .Some(guild_id) = guild else { return calendar_refusal(CALENDAR_NOT_AN_EVENT) }
+    let event = load_interaction_event(guild_id, id) catch {
+        EventLookupFailed {} => return calendar_refusal(CALENDAR_LOAD_FAILED),
+    }
+    let .Some(saved) = event else { return calendar_refusal(CALENDAR_NOT_AN_EVENT) }
+    export_reply(saved, message.channel_id, message.id)
+}

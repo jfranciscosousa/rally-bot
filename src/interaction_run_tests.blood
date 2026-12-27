@@ -1,0 +1,115 @@
+namespace rally
+
+priv fn rally_handle(fake: discord.Fake, pool: sql.pg.Pool, cache: RetryCache, event: discord.Event) -> discord.Outcome<str>
+    needs { discord.Io, DiscordActions, Timezones, std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } {
+    fake.handle(event) { ctx, incoming => handle_with_pool(pool, cache, ctx, incoming) }
+}
+
+priv fn rally_typed(fake: discord.Fake, pool: sql.pg.Pool, cache: RetryCache, text: str) -> discord.Outcome<str>
+    needs { discord.Io, DiscordActions, Timezones, std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } fails { discord.Error } {
+    fake.run(text) { ctx, incoming => handle_with_pool(pool, cache, ctx, incoming) }?
+}
+
+priv fn reply_is(fake: discord.Fake, text: str) {
+    let answer = fake.reply()
+    assert answer.content == text && answer.ephemeral
+}
+
+priv fn configure_event_test() needs { sql.Db, std.sys.Fs } fails { sql.Error, DbError, ZoneError } {
+    let _ = GuildSettings.upsert(home(), SettingsPatch {
+        events_channel_id: .Some(discord.ChannelId.new(100)), default_tz: .Some(Zone.load("Europe/Lisbon")?),
+        default_reminder_minutes: .Some(.Some(30)),
+    })?
+}
+
+priv fn fake_editable(id: u64) -> ButtonEvent { ButtonEvent { id: id.to_i64() } }
+
+priv fn set_actor(event: discord.Event, user: u64, guild: u64) -> discord.Event {
+    let .InteractionCreate(i) = event else { return event.clone() }
+    let who = discord.User { id: discord.UserId.new(user), ..i.user.clone() }
+    let member: Option<discord.Member> = if i.member is .Some(m) { .Some(discord.Member { user: .Some(who.clone()), ..m.clone() }) } else { .None }
+    .InteractionCreate(discord.Interaction { user: move who, member: move member, guild_id: .Some(discord.GuildId.new(guild)), ..i.clone() })
+}
+
+priv fn form_submission(fake: discord.Fake, modal: discord.Modal, title: str, when: str) -> discord.Event {
+    let changed = modal.clone()
+    let form: Vec<discord.Component> = []
+    for component in modal.components {
+        if component is .Label { label, description, component: .TextInput(t) } {
+            let input = t.clone()
+            input.value = match t.custom_id { "title" => title.clone(), "when" => when.clone(), _ => t.value.clone() }
+            form.push(.Label { label: label.clone(), description: description.clone(), component: .TextInput(move input) })
+        } else { form.push(component.clone()) }
+    }
+    changed.components = move form
+    fake.submit(changed)
+}
+
+priv fn check_event_form(form: discord.Modal) {
+    assert form.title == "Event" && form.components.len() == 5
+    let names = ["Title", "When", "Duration", "Location", "Description"]
+    let limits: Vec<Option<u64>> = [.Some(100), .None, .None, .Some(1024), .None]
+    let hints = ["", "friday 8pm", "3h", "", ""]
+    for i in 0..5 {
+        let .Label { label, component: .TextInput(t), .. } = form.components[i] else { assert false; return }
+        assert label == names[i] && t.max_length == limits[i] && t.min_length is .None
+        assert t.required == (i < 2) && t.paragraph == (i == 4) && t.placeholder == hints[i]
+    }
+}
+
+priv fn event_row_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.column<i64>(sql"SELECT count(*) FROM events")?[0]
+}
+
+priv fn stub_event_thread(fake: discord.Fake, starter: u64) {
+    fake.api().reply("POST /channels/100/messages", .Json("{\"id\":\"$starter\",\"channel_id\":\"100\"}"))
+    fake.api().reply("POST /channels/100/messages/$starter/threads", .Json(r#"{"id":"101","type":11,"guild_id":"200","parent_id":"100"}"#))
+}
+
+test "event opens the Rust form and creates its event after a restart" {
+    provide { std.sys.Host, std.Log.Null } {
+      provide { discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
+        let db = migrated()?
+        let pool = sql.pg.Pool.open(db.pool_config()?)?
+        defer pool.close()
+        let fake = discord.Fake.new()?
+        defer fake.close()
+        let cache = RetryCache.new()
+        defer cache.close()
+        let patient = fake.api().client()?
+        let bounded = fake.api().client(bounded_rest_config()) catch { e => { patient.close(); fail e } }
+        provide { sql.pg.Pooled(pool), DiscordActions.Live(move patient, move bounded) } {
+            assert rally_typed(fake, pool, cache, "/event")? is .Handled
+            reply_is(fake, "An admin must run `/settings` first.")
+            configure_event_test()?
+            assert rally_typed(fake, pool, cache, "/event timezone:Mars/Base")? is .Handled
+            reply_is(fake, "Unknown timezone: Mars/Base")
+            let typing = fake.typing("/event timezone:lisbon")
+            assert rally_handle(fake, pool, cache, typing) is .Handled
+            assert fake.suggestions() == ["Europe/Lisbon"]
+            assert rally_typed(fake, pool, cache, "/event timezone:UTC reminder:none")? is .Handled
+            let .Some(modal) = fake.form() else { assert false; return }
+            check_event_form(modal)
+            let another_cache = RetryCache.new()
+            defer another_cache.close()
+            let wrong = form_submission(fake, modal, "Game night", "tomorrow 9pm")
+            assert rally_handle(fake, pool, another_cache, set_actor(wrong, 501, 200)) is .Handled
+            reply_is(fake, "Only the person who opened this form can submit it.")
+            assert event_row_count()? == 0
+            fake.api().reply("POST /channels/100/messages", .Json(r#"{"id":"300","channel_id":"100"}"#))
+            stub_event_thread(fake, 301)
+            assert rally_handle(fake, pool, another_cache, form_submission(fake, modal, "Game night", "tomorrow 9pm")) is .Handled
+            reply_is(fake, "Event created: https://discord.com/channels/200/100/300")
+            let .Some(event) = Event.get(home(), 1)? else { assert false; return }
+            assert event.creator_id.get() == 500 && event.title == "Game night" && event.tz.name == "UTC"
+            assert event.reminder_minutes is .None && event.message_id == .Some(discord.MessageId.new(300))
+            assert event.thread_id == .Some(discord.ChannelId.new(101)) && event.thread_controls_message_id is .Some(_)
+            let attending = Rsvp.list(1)?
+            assert attending.len() == 1 && attending[0].user_id.get() == 500 && attending[0].status == .Going
+            assert requests_to(fake, "PUT /channels/101/thread-members/500") == 1
+            assert requests_to(fake, "POST /channels/101/messages") == 1
+        }
+        db.destroy()?
+      }
+    }
+}

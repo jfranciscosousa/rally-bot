@@ -104,7 +104,7 @@ priv fn create_message(client: discord.rest.Client, channel: discord.ChannelId, 
 
 priv fn action_error(e: discord.Error) -> ActionError {
     if e.code() == .Some(THREAD_ALREADY_CREATED_CODE) { return .ThreadAlreadyCreated }
-    .Failed("$e")
+    .Failed(discord_detail(e))
 }
 
 /// The first 100 characters.

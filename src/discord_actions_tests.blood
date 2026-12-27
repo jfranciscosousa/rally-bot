@@ -118,7 +118,7 @@ test "the live layer reports Discord's refusals" {
 }
 
 test "a real request without an answer is cancelled and does not block the other jobs" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.Log.Null } {
         let db = migrated()?
         // It accepts connections in its backlog and never answers.
         let server: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?

@@ -31,12 +31,12 @@ priv fn RequestFailure.raise(f: RequestFailure) fails { ActionError, std.tasks.T
 /// `period` is followed by one tick at once, and the other missed ticks are skipped. A stop lets
 /// the current tick finish.
 pub fn run_scheduler(stop: std.tasks.CancelToken, period: std.time.Duration = std.time.seconds(POLL_SECONDS))
-    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Fs, std.Log, std.tasks.Tasks } {
     let every = std.num.max(period.ns, 1).to_u64()
     let due = std.sys.Clock.now()
     while !stop.is_cancelled() {
         run_once(std.sys.Clock.wall()) catch {
-            SchedulerFailed { message } => std.sys.Stdio.eprintln("scheduler tick failed: $message"),
+            SchedulerFailed { message } => std.Log.error("Scheduler tick failed: $message"),
         }
         let now = std.sys.Clock.now()
         due = next_tick(due, now, every)
@@ -88,7 +88,7 @@ priv fn Work.describe(work: Work) -> str {
 
 /// Runs the five jobs in order, with the same timestamp for the whole tick.
 pub fn run_once(now: std.time.Timestamp)
-    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { SchedulerFailed } {
+    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Fs, std.Log, std.tasks.Tasks } fails { SchedulerFailed } {
     let jobs: Vec<Job> = [.ThreadRetry, .Reminders, .Endings, .Archives, .ThreadPosts]
     let first: Option<str> = .None
     for job in move jobs {
@@ -103,15 +103,15 @@ pub fn run_once(now: std.time.Timestamp)
     if first is .Some(message) { fail SchedulerFailed { message: message.clone() } }
 }
 
-priv fn note(mut first: Option<str>, what: str, error: str) needs { std.sys.Stdio } {
+priv fn note(mut first: Option<str>, what: str, error: str) needs { std.Log } {
     let message = "$what: $error"
-    std.sys.Stdio.eprintln(message)
+    std.Log.error(message)
     if first is .None { first = .Some(message) }
 }
 
 /// Does `work`, and returns the text of its failure. A `Claim` adds its work to `claimed`.
 priv fn attempt(work: Work, now: std.time.Timestamp, mut claimed: Vec<Work>) -> Option<str>
-    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Fs, std.Log, std.tasks.Tasks } {
     try {
         match work {
             .Claim(job) => claim_job(job, now, mut claimed)?,
@@ -138,7 +138,7 @@ priv fn attempt(work: Work, now: std.time.Timestamp, mut claimed: Vec<Work>) -> 
         sql.Error.Internal => .Some("internal database error"),
         DbError.InvalidSnowflake(id) => .Some("Discord ID $id does not fit in Postgres"),
         DbError.InvalidStoredSnowflake(id) => .Some("stored Discord ID $id is not positive"),
-        ZoneError.Unknown(name) => .Some("unknown timezone $name"),
+        ZoneError.Unknown(_) => .Some("unknown timezone"),
         ActionError.ThreadAlreadyCreated => .Some("the thread already exists"),
         ActionError.Failed(reason) => .Some(reason.clone()),
         std.tasks.Timeout {} => .Some("Discord did not answer in time"),
@@ -207,7 +207,7 @@ priv enum ThreadAttempt { Skipped, Created(CreatedThread), Failed(RequestFailure
 
 /// Creates the missing thread of an event, then adds the creator and the Going and Maybe users.
 pub fn setup_thread(event_id: i64)
-    needs { sql.Db, DiscordActions, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+    needs { sql.Db, DiscordActions, std.sys.Clock, std.Log, std.tasks.Tasks }
     fails { sql.Error, DbError, ActionError, std.tasks.Timeout } {
     let outcome: ThreadAttempt = sql.tx(|mut tx: sql.Tx| -> ThreadAttempt {
         provide { sql.InTx(tx.id()) } { create_locked(event_id)? }
@@ -260,18 +260,20 @@ priv fn create_locked(event_id: i64) -> ThreadAttempt
 }
 
 /// Runs after the commit, without a transaction.
-priv fn add_members(event_id: i64, created: CreatedThread) needs { sql.Db, DiscordActions, std.sys.Stdio } {
+priv fn add_members(event_id: i64, created: CreatedThread) needs { sql.Db, DiscordActions, std.Log } {
     let members: Vec<discord.UserId> = [created.creator]
     try {
         for rsvp in Rsvp.list(event_id)? {
             if is_attending(rsvp) && !members.contains(rsvp.user_id) { members.push(rsvp.user_id) }
         }
     } catch {
-        _ => std.sys.Stdio.eprintln("Could not list RSVPs: event $event_id"),
+        DbError.InvalidSnowflake(id) => std.Log.warn("Could not list RSVPs for event $event_id: invalid Discord ID $id"),
+        DbError.InvalidStoredSnowflake(id) => std.Log.warn("Could not list RSVPs for event $event_id: invalid stored Discord ID $id"),
+        e => std.Log.warn("Could not list RSVPs for event $event_id: $e"),
     }
     for user in members {
         DiscordActions.add_thread_member(created.thread, user) catch {
-            e => std.sys.Stdio.eprintln("Could not add the user to the thread: event $event_id, user $user: $e"),
+            e => std.Log.warn("Could not add the user to the thread: event $event_id, user $user: $e"),
         }
     }
 }

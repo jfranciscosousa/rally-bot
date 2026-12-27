@@ -1,7 +1,7 @@
 namespace rally
 
 test "router checks gateway and database" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(scratch_health_config(db)?)?
         defer pool.close()
@@ -36,8 +36,36 @@ test "router checks gateway and database" {
     }
 }
 
+test "an idle partial request does not block health checks" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
+        let db = Scratch.create()?
+        let pool = sql.pg.Pool.open(scratch_health_config(db)?)?
+        defer pool.close()
+        let status = GatewayStatus.new()
+        defer status.close()
+        status.note(.Resumed { shard: 0 })
+        let listener = http.listen(0)?
+        defer std.sys.Net.close(move listener) ?? ()
+        let port = std.sys.Net.local_port(listener)?
+        let idle = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close(move idle) ?? ()
+        std.sys.Net.send(idle, std.bytes.of_str("GET / HTTP/1.1\r\nHost: localhost\r\n"))?
+        let stop = std.sync.Atomic.new(false)
+        provide { Web(status, pool, "") } {
+            scope {
+                let server = fork { serve_web(listener, stop) }
+                let answer = fetch(port, "/health")
+                stop.store(true, .Release)
+                server.join_ok()
+                assert answer == (200, "application/json", r#"{"db":true,"gateway":true}"#)
+            }
+        }
+        db.destroy()?
+    }
+}
+
 test "homepage serves the guild invite without a gateway or database" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
         // Nothing listens on port 1.
         let pool = sql.pg.Pool.open(health_pool_config("postgres://postgres@127.0.0.1:1/rally")?)?
         defer pool.close()
@@ -77,7 +105,7 @@ test "homepage serves the guild invite without a gateway or database" {
 }
 
 test "a database that never answers makes each check fail after 2 seconds" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
         let database = http.listen(0)?
         defer std.sys.Net.close(move database) ?? ()
         let url = "postgres://postgres@127.0.0.1:${std.sys.Net.local_port(database)?}/rally?sslmode=disable"
@@ -100,7 +128,7 @@ test "a database that never answers makes each check fail after 2 seconds" {
 }
 
 test "a full pool does not hang the database check" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(scratch_health_config(db)?)?
         defer pool.close()
@@ -162,10 +190,10 @@ fn gateway_states(before: Vec<discord.gateway.Fault>, later: Vec<discord.gateway
     let client = fake.client()
     for fault in before { gateway.fail_with(fault) }
     let seen: std.sync.Mutex<Vec<bool>> = std.sync.Mutex.new([])
-    provide { Web(status, pool, "") } {
+    provide { Web(status, pool, ""), std.Log.Null } {
         scope {
             let driver = fork { drive_gateway(gateway, client, port, before, later, seen) }
-            let ended = run_with_web(client, listener, status) { ctx, id: ComponentId => try ignore_click(ctx, id) }
+            let ended = run_with_web(client, listener, status) { _ctx, _id: ComponentId => Result<(), str>.Ok(()) }
             driver.join_ok()
             assert ended is .Ok(_)
         }
