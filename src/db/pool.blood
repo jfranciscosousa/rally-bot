@@ -4,6 +4,9 @@ namespace rally
 /// `database_url` can hold a password, so never print it. `PG*` variables and `.pgpass` are not read.
 pub fn database_pool_config(database_url: str) -> sql.pg.PoolConfig fails { sql.Error } {
     let config = pg.Config.from_url(supported_url(database_url)) catch { _ => fail sql.Error.Usage }
+    // The Rally database runs on Coolify with SSL disabled. Coolify can still put `sslmode=require`
+    // in the URL, so connect without TLS.
+    config.sslmode = .Disable
     sql.pg.PoolConfig {
         // The connect timeout is 10 s, unless the URL has `connect_timeout`.
         pg: config,

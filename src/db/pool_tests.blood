@@ -6,24 +6,24 @@ test "a database url without parameters is unchanged" {
     let config = database_pool_config(BASE)?
     assert config.pg.host == "db" && config.pg.port == 5433
     assert config.pg.user == "rally" && config.pg.password == "p@ss" && config.pg.database == "bot"
-    assert config.pg.sslmode == .Prefer
+    assert config.pg.sslmode == .Disable
 }
 
 test "parameters that only sqlx knows are left out" {
     let config = database_pool_config("${BASE}?statement-cache-capacity=0&foo=bar&sslrootcert=/ca.pem&application_name=rally")?
     assert config.pg.application_name == "rally"
-    assert config.pg.sslmode == .Prefer
+    assert config.pg.sslmode == .Disable
     assert config.pg.host == "db" && config.pg.database == "bot"
 }
 
-test "every sslmode of sqlx is accepted" {
-    let cases: Vec<(str, pg.SslMode)> = [
-        ("sslmode=disable", .Disable), ("sslmode=allow", .Prefer), ("sslmode=prefer", .Prefer),
-        ("sslmode=require", .Require), ("sslmode=verify-ca", .VerifyFull), ("sslmode=verify-full", .VerifyFull),
-        ("sslmode=REQUIRE", .Require), ("ssl-mode=disable", .Disable),
+test "every sslmode of sqlx is accepted and the database stays without TLS" {
+    let cases: [str; 8] = [
+        "sslmode=disable", "sslmode=allow", "sslmode=prefer",
+        "sslmode=require", "sslmode=verify-ca", "sslmode=verify-full",
+        "sslmode=REQUIRE", "ssl-mode=disable",
     ]
-    for (query, expected) in cases {
-        assert database_pool_config("${BASE}?${query}")?.pg.sslmode == expected
+    for query in cases {
+        assert database_pool_config("${BASE}?${query}")?.pg.sslmode == .Disable
     }
 }
 
