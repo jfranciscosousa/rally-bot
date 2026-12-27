@@ -164,17 +164,63 @@ pub fn handle_cancel(ctx: discord.Context, id: i64)
         },
     }
     let updated = refresh_after_interaction(id)
+    let starter_ok = mark_thread_starter(saved)
     let thread_ok = if saved.thread_id is .Some(thread) {
-        let notified = send_thread_notice(thread, id, "❌ This event was cancelled.")
+        let notified = send_cancel_notice(thread, saved)
         let archived = try {
-            let _ = ctx.api().edit_channel(thread, discord.ChannelEdit { archived: .Some(true), locked: .Some(true) })?
+            let _ = ctx.api().edit_channel(thread, discord.ChannelEdit {
+                name: .Some(cut_title("❌ Cancelled: ${saved.title}")),
+                archived: .Some(true),
+                locked: .Some(true),
+            })?
             true
-        } catch { e => { std.Log.warn("Could not archive and lock event $id thread $thread: ${discord_detail(e)}"); false } }
+        } catch { e => { std.Log.warn("Could not rename, archive and lock event $id thread $thread: ${discord_detail(e)}"); false } }
         notified && archived
     } else { true }
-    if !updated || !thread_ok {
+    if !updated || !starter_ok || !thread_ok {
         ctx.reply("Event cancelled, but I could not update the event message or thread.", ephemeral: true)?
     }
+}
+
+priv fn mark_thread_starter(event: Event) -> bool needs { sql.Db, DiscordActions, std.Log } {
+    try {
+        if Event.thread_starter(event.id)? is .Some(message) {
+            let edit = discord.MessageEdit { content: .Some("❌ **Cancelled:** ~~${event.title}~~") }
+            DiscordActions.edit_event_message(event.channel_id, message, edit)?
+        }
+        true
+    } catch {
+        DbError.InvalidSnowflake(value) => { std.Log.warn("Could not mark the thread message of event ${event.id}: invalid Discord ID $value"); false },
+        DbError.InvalidStoredSnowflake(value) => { std.Log.warn("Could not mark the thread message of event ${event.id}: invalid stored Discord ID $value"); false },
+        ActionError.Failed(reason) => { std.Log.warn("Could not mark the thread message of event ${event.id}: $reason"); false },
+        ActionError.ThreadAlreadyCreated => false,
+        e => { std.Log.warn("Could not mark the thread message of event ${event.id}: $e"); false },
+    }
+}
+
+/// Mentions the Going and Maybe users, because a locked thread is easy to miss.
+priv fn send_cancel_notice(thread: discord.ChannelId, event: Event) -> bool needs { sql.Db, DiscordActions, std.Log } {
+    let users: Vec<discord.UserId> = []
+    let listed = try {
+        for rsvp in Rsvp.list(event.id)? {
+            if rsvp.status == .Going || rsvp.status == .Maybe { users.push(rsvp.user_id) }
+        }
+        true
+    } catch {
+        DbError.InvalidSnowflake(value) => { std.Log.warn("Could not list RSVPs for event ${event.id}: invalid Discord ID $value"); false },
+        DbError.InvalidStoredSnowflake(value) => { std.Log.warn("Could not list RSVPs for event ${event.id}: invalid stored Discord ID $value"); false },
+        e => { std.Log.warn("Could not list RSVPs for event ${event.id}: $e"); false },
+    }
+    let header = "❌ **${event.title} is cancelled.** It will not happen."
+    try {
+        for part in split_reminder(header, users.view_of()) {
+            let _ = DiscordActions.post_message(thread, discord.MessageOptions {
+                content: part.content.clone(),
+                allowed_mentions: .Some(discord.AllowedMentions { parse: [], users: part.users.clone(), replied_user: false }),
+            }, .None)?
+        }
+        listed
+    } catch { e => { std.Log.warn("Could not notify thread $thread for event ${event.id}: $e"); false } }
 }
 
 priv fn cancel_failed(ctx: discord.Context, id: i64, detail: str) needs { discord.Io, std.Log } fails { discord.Error } {

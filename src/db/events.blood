@@ -298,6 +298,16 @@ pub fn Event.claim_missing_thread(event_id: i64) -> Option<ThreadSetup> needs { 
     })
 }
 
+/// The "Thread about event" message, if the scheduler posted one.
+pub fn Event.thread_starter(event_id: i64) -> Option<discord.MessageId> needs { sql.Db } fails { sql.Error, DbError } {
+    let ids = sql.column<i64>(sql"""
+        SELECT thread_starter_message_id FROM events
+        WHERE id = $event_id AND thread_starter_message_id IS NOT NULL
+        """)?
+    for id in ids { return optional_message(.Some(id))? }
+    .None
+}
+
 pub fn Event.list_missing_thread_controls(now: std.time.Timestamp, limit: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
     let now_text = timestamp_param(now)
     sql.column<i64>(sql"""

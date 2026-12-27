@@ -143,14 +143,20 @@ test "Manage Edit Cancel and Calendar use the saved server and current permissio
             assert rally_handle(fake, pool, cache, form_submission(fake, modal, "Cannot edit now", "tomorrow 9pm")) is .Handled
             reply_is(fake, EDIT_CLOSED)
             fake.api().reply("PATCH /channels/101", .Json(r#"{"id":"101","type":11}"#))
+            sql.exec_script("UPDATE events SET thread_starter_message_id = 200 WHERE id = ${saved.id}")?
+            sql.exec_script("INSERT INTO rsvps (event_id, user_id, status) VALUES (${saved.id}, 501, 'going')")?
             assert rally_handle(fake, pool, cache, fake.click(cancel)) is .Handled
             let .Some(final_event) = Event.get(home(), saved.id)? else { assert false; return }
             assert final_event.status == .Cancelled
             assert requests_to(fake, "PATCH /channels/100/messages/300") == 2
             assert requests_to(fake, "PATCH /channels/101/messages/400") == 2
             assert requests_to(fake, "POST /channels/101/messages") == 2
+            assert requests_to(fake, "PATCH /channels/100/messages/200") == 1
+            let notice = [r.body.clone() for r in fake.sent() if r.route == "POST /channels/101/messages"]
+            assert notice[1].contains("Board games is cancelled.") && notice[1].contains("<@501>")
             let archived = [r.body.clone() for r in fake.sent() if r.route == "PATCH /channels/101"]
-            assert archived == [r#"{"archived":true,"locked":true}"#] || archived == [r#"{"locked":true,"archived":true}"#]
+            assert archived.len() == 1 && archived[0].contains(r#""name":"❌ Cancelled: Board games""#)
+            assert archived[0].contains(r#""archived":true"#) && archived[0].contains(r#""locked":true"#)
             assert rally_handle(fake, pool, cache, fake.click(cancel)) is .Handled
             reply_is(fake, "This event is already cancelled.")
             assert rally_handle(fake, pool, cache, fake.click(manage)) is .Handled

@@ -296,11 +296,11 @@ priv fn send_reminder(event: Event)
     }
 }
 
-priv struct ReminderPart { content: str, users: Vec<discord.UserId> }
+pub struct ReminderPart { content: str, users: Vec<discord.UserId> }
 
 /// Splits a reminder into messages. The first message has the header. Each message has at most 90
 /// mentions and at most 1,900 bytes, and lists exactly the users it mentions.
-priv fn split_reminder(header: str, users: [discord.UserId]) -> Vec<ReminderPart> {
+pub fn split_reminder(header: str, users: [discord.UserId]) -> Vec<ReminderPart> {
     let parts: Vec<ReminderPart> = []
     let content = header.clone()
     let batch: Vec<discord.UserId> = []

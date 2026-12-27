@@ -25,13 +25,14 @@ pub fn event_edit(event: Event, rsvps: [Rsvp]) -> discord.MessageEdit {
 }
 
 pub fn event_embed(event: Event, rsvps: [Rsvp]) -> discord.Embed {
+    if event.status == .Cancelled { return cancelled_embed(event) }
     let title = truncate_embed_text(event.title, 256)
     let footer = "Scheduled"
     let color: u64 = 0x57F287
     match event.status {
         .Scheduled => {},
         .Ended => { footer = "Ended"; color = 0x5865F2 },
-        .Cancelled => { footer = "Cancelled"; color = 0xED4245 },
+        .Cancelled => {},
     }
     let timestamp = event_unix_seconds(event.starts_at)
     let fields: Vec<discord.EmbedField> = [discord.EmbedField { name: "When", value: "<t:$timestamp:F> (<t:$timestamp:R>)", inline: false }]
@@ -63,16 +64,34 @@ pub fn event_embed(event: Event, rsvps: [Rsvp]) -> discord.Embed {
     }
 }
 
-/// The two button rows of an event post.
+/// Without details and RSVPs, so that nobody reads it as an event that will happen.
+priv fn cancelled_embed(event: Event) -> discord.Embed {
+    // 239 leaves room for the prefix and the strikethrough in the 256 characters of a title.
+    let title = truncate_embed_text(event.title, 239)
+    let timestamp = event_unix_seconds(event.starts_at)
+    discord.Embed {
+        title: .Some("❌ CANCELLED: ~~$title~~"),
+        description: .Some("**This event was cancelled. It will not happen.**"),
+        color: .Some(0xED4245),
+        footer: .Some(discord.EmbedFooter { text: "Cancelled" }),
+        fields: [
+            discord.EmbedField { name: "Was planned for", value: "~~<t:$timestamp:F>~~", inline: false },
+            discord.EmbedField { name: "Created by", value: "<@${event.creator_id}>", inline: false },
+        ],
+    }
+}
+
+/// The two button rows of an event post. A cancelled event has none.
 pub fn event_buttons(event_id: i64, status: EventStatus) -> Vec<discord.Component> {
     let event = ButtonEvent { id: event_id }
+    if status == .Cancelled { return [] }
     let closed = status != .Scheduled
     [
         discord.Component.buttons([
             event_button(.Success, ComponentId.Rsvp { event, status: .Going }, "✅", "Going", closed),
             event_button(.Primary, ComponentId.Rsvp { event, status: .Maybe }, "❓", "Maybe", closed),
             event_button(.Secondary, ComponentId.Rsvp { event, status: .No }, "❌", "Not going", closed),
-            event_button(.Secondary, ComponentId.Manage { event }, "⚙️", "Manage", status == .Cancelled),
+            event_button(.Secondary, ComponentId.Manage { event }, "⚙️", "Manage", false),
         ]),
         discord.Component.buttons([
             event_button(.Secondary, ComponentId.Calendar { event }, "📅", "Add to calendar", closed),

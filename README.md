@@ -7,7 +7,7 @@ Rally is a Discord bot that helps a group plan events. Members create events, RS
 - `/event` opens a form for a new event. Rally posts an embed with **Going**, **Maybe**, and **Not going** buttons in the events channel and opens a thread for the event.
 - Rally posts a copy of the event card with the same buttons inside the thread. Members can RSVP from either copy.
 - Members who choose **Going** or **Maybe** join the event thread.
-- The creator or a server admin can edit or cancel an event with the **Manage** button.
+- The creator or a server admin can edit or cancel an event with the **Manage** button. A cancelled event loses its buttons and details, its thread is renamed and locked, and the Going and Maybe users get a mention.
 - Rally sends a reminder in the thread before the event starts. It pings members who chose **Going** or **Maybe**.
 - Rally marks events as ended when they finish and archives their threads 24 hours after the start.
 - **Add to calendar** sends a private `.ics` file for an event. See [Add an event to your calendar](#add-an-event-to-your-calendar).

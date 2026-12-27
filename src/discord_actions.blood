@@ -108,7 +108,7 @@ priv fn action_error(e: discord.Error) -> ActionError {
 }
 
 /// The first 100 characters.
-priv fn cut_title(title: str) -> str {
+pub fn cut_title(title: str) -> str {
     let end: u64 = 0
     let count: u64 = 0
     while end < title.len() && count < THREAD_TITLE_MAX {
