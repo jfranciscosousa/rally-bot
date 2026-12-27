@@ -1,0 +1,53 @@
+/// Startup.
+namespace rally
+
+/// Every `provide` is here, because Blood allows layers only in `main` and tests.
+///
+/// It checks the database and the tzdata, then connects to Discord. It handles no events yet:
+/// migrations, commands, button handlers, the scheduler and the web server are still to come.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        match (std.sys.Env.arg(0), std.sys.Env.arg(1)) {
+            (.None, _) => {},
+            (.Some(arg), .None) if arg == "healthcheck" => return healthcheck(),
+            _ => return stop("Usage: rally-bot [healthcheck]"),
+        }
+        let config = Config.from_env() catch {
+            e => return stop("Invalid configuration: ${e.message()}")
+        }
+        let _ = Zone.load("Europe/Lisbon") catch {
+            ZoneError.Unknown(name) => return stop("Load the timezone $name: tzdata is missing"),
+        }
+        let pool = sql.pg.Pool.open_url(config.database_url.expose()) catch {
+            e => return stop("Connect to Postgres: $e")
+        }
+        defer pool.close()
+        provide { sql.pg.Pooled(pool) } {
+            try { check_database()? } catch {
+                e => return stop("Connect to Postgres: $e")
+            }
+        }
+        provide { discord.Live } {
+            discord.cli.run(discord.Options {}) { ctx, id: ComponentId => try ignore_click(ctx, id) }
+        }
+    }
+}
+
+priv fn ignore_click(_ctx: discord.Context, _id: ComponentId) needs { discord.Io } fails { discord.Error } {}
+
+priv fn stop(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1
+}
+
+priv fn healthcheck() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let port = health_port_from_env() catch {
+        e => return stop(e.message())
+    }
+    let request = http.ClientRequest.get("http://127.0.0.1:$port/health")
+    stop("healthcheck is not implemented yet: ${request.url}")
+}
+
+priv fn check_database() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"SELECT 1::bigint".scalar<i64>()?
+}

@@ -1,0 +1,15 @@
+/// RSVPs: the types of the `rsvps` table (`src/db/rsvps.rs`).
+namespace rally
+
+/// The Postgres enum `rsvp_status`. The choice values (`going`, `maybe`, `no`) are both the labels
+/// in Postgres (`to_value`, `from_value`) and the last part of the button IDs.
+@derive(discord.Choices, Copy, Eq, Show)
+pub enum RsvpStatus { Going, Maybe, No }
+
+@derive(Copy)
+pub struct Rsvp {
+    pub event_id: i64,
+    pub user_id: discord.UserId,
+    pub status: RsvpStatus,
+    pub updated_at: std.time.Timestamp,
+}

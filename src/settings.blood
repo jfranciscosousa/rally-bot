@@ -1,0 +1,18 @@
+/// Server settings: the types of the `guild_settings` table (`src/db/settings.rs`).
+namespace rally
+
+pub struct GuildSettings {
+    pub guild_id: discord.GuildId,
+    pub events_channel_id: Option<discord.ChannelId>,
+    pub default_tz: Zone,
+    /// `.None` means no reminder.
+    pub default_reminder_minutes: Option<i32>,
+    pub updated_at: std.time.Timestamp,
+}
+
+/// `.None` leaves a setting as it is. For the reminder, `.Some(.None)` clears it.
+pub struct SettingsPatch {
+    pub events_channel_id: Option<discord.ChannelId> = .None,
+    pub default_tz: Option<Zone> = .None,
+    pub default_reminder_minutes: Option<Option<i32>> = .None,
+}

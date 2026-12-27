@@ -4,11 +4,26 @@ These instructions apply to people and coding agents. See [README.md](README.md)
 
 Rally is a Discord bot that helps a group plan events. One instance serves many servers. The goal is a small, reliable bot that is simple to run and maintain.
 
-Stack: Rust 2024, poise and Serenity, PostgreSQL and SQLx, Tokio, axum, native TLS for Discord, and rustls for SQLx.
+Rally is moving from Rust to [Blood](https://github.com/anomalyco/blood) 0.0.25. The Docker image and CI build only the Blood code. The Rust sources in `src/` are the reference for the port until it is complete. The port does not handle events yet.
+
+Stack: Blood, [discord.blood](https://github.com/infinitytmbots/discord.blood) 0.5.1, PostgreSQL 18 with `sql.pg`, `time`, and `http`.
 
 See [maintenance notes](docs/maintenance.md) for dependency and deployment details.
 
 ## Layout
+
+Blood (namespace `rally`; tests are in sibling `*_tests.blood` files):
+
+- `package.blood`, `package.lock`: Dependencies and capabilities.
+- `src/main.blood`: Startup. All `provide` blocks are here.
+- `src/config.blood`: Environment variables.
+- `src/event.blood`, `src/rsvp.blood`, `src/settings.blood`: Domain types.
+- `src/ids.blood`: Discord ID conversion for Postgres.
+- `src/zone.blood`: Timezones.
+- `src/component_id.blood`: Button IDs.
+- `src/discord_actions.blood`: The Discord requests of the scheduler.
+
+Rust reference:
 
 - `src/main.rs`: Startup, shared state, and Discord event wiring.
 - `src/config.rs`: Environment variables.
@@ -37,65 +52,50 @@ See [maintenance notes](docs/maintenance.md) for dependency and deployment detai
 
 ## Conventions
 
-- Use `anyhow` in handlers. Use `thiserror` in `db/`, `config`, and `timeparse`.
-- Do not use `unwrap()` outside tests.
-- Use Serenity types for Discord IDs and `i64` in PostgreSQL. Convert at the `db/` boundary.
-- Use compile-time checked SQLx queries (`query!` and `query_as!`).
+- Use `blood guide`, `blood map --sig`, and `blood show --docs` before you write Blood.
+- Put each `provide` in `main` or in a test.
+- Do not print the token or the database URL.
+- Use Discord ID types in the code and `i64` in PostgreSQL. Convert with `encode_snowflake` and `decode_snowflake`.
 - Add a new migration for each schema change. Do not edit a migration that is on `master`.
-- Use `--message-format short` for Cargo output.
+- `unwired_export` is off in `blood-lint.json` during the port. Turn it on when the port is complete.
 
 ## Set up
 
-Use [mise](https://mise.jdx.dev) on the host. Do not use Docker for development. [`mise.toml`](mise.toml) pins Rust, PostgreSQL, and the SQLx CLI, sets the database environment, and defines the tasks below.
+Use [mise](https://mise.jdx.dev) on the host. Do not use Docker for development. [`mise.toml`](mise.toml) pins Blood and PostgreSQL, sets the database environment, and defines the tasks below. Blood needs Clang 16 or newer.
 
-1. Install mise and [activate it in your shell](https://mise.jdx.dev/getting-started.html).
-2. In the checkout, trust the config and install the tools:
-
-   ```sh
-   mise trust
-   mise install
-   ```
-
-3. Create and start the local database, then apply the migrations:
-
-   ```sh
-   mise run db:setup
-   ```
+```sh
+mise trust
+mise install
+mise run db:setup
+```
 
 | Task | Purpose |
 |---|---|
-| `mise run db:setup` | Start PostgreSQL, create the database, and apply migrations. |
+| `mise run db:setup` | Start PostgreSQL and create the database. |
 | `mise run db:start` | Start PostgreSQL. The first run creates the cluster. |
 | `mise run db:stop` | Stop PostgreSQL. |
+| `mise run deps` | Fetch the locked Blood packages. |
 | `mise run check` | Run all required checks. |
+| `mise run build` | Build the release binary as `./rally`. |
 | `mise run dev` | Run the bot with the settings from `.env`. |
 
-The database cluster is in `.postgres/` in the checkout. It uses trust authentication and listens only on `127.0.0.1`. To start over, run `mise run db:stop`, delete `.postgres/`, and run `mise run db:setup`.
+The database cluster is in `.postgres/` in the checkout. It uses trust authentication and listens only on `127.0.0.1`. To start over, run `mise run db:stop`, delete `.postgres/`, and run `mise run db:setup`. Delete a cluster from another PostgreSQL major version before you start.
 
-Without shell activation, prefix commands with `mise exec --`, for example `mise exec -- cargo test`.
-
-### Worktrees
-
-Each checkout and worktree has its own cluster. mise derives the PostgreSQL port from the checkout path, so clusters in different worktrees can run at the same time. Run `mise trust`, then `mise run db:setup`, in each new worktree. Run `mise exec -- printenv PGPORT` to see the port. If the port is in use, set `PGPORT` and `DATABASE_URL` in `mise.local.toml`.
-
-Do not point two worktrees at the same cluster. The `#[sqlx::test]` test database names depend only on the test path, so test runs at the same time on one cluster interfere with each other.
+Each checkout and worktree has its own cluster on a port from the checkout path. Run `mise trust`, then `mise run db:setup`, in each new worktree.
 
 ### Run the bot
 
-Copy `.env.example` to `.env` and set `DISCORD_TOKEN`. Then run `mise run dev`. mise loads `.env`, and values in `.env` override the defaults in `mise.toml`. Use a test Discord application, or stop the deployed bot while you run a local instance with the same token.
+Copy `.env.example` to `.env` and set `DISCORD_TOKEN`. Then run `mise run dev`. Use a test Discord application.
 
 ## Checks
 
-All of these must pass before you commit. `mise run check` starts the database and runs them all:
+All of these must pass before you commit. `mise run check` runs them:
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets --message-format short -- -D warnings
-cargo test
-cargo sqlx prepare --check
+blood check
+blood lint
+blood test
 ```
-
-If you add or change a query, run `cargo sqlx prepare` and commit the changes in `.sqlx/`.
 
 CI runs the same checks and builds the Docker image. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 

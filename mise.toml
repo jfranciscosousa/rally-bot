@@ -1,14 +1,14 @@
 [tools]
-rust = { version = "1.100.1", components = "rustfmt,clippy" }
-postgres = "19.0"
-"cargo:sqlx-cli" = { version = "0.9.1", default-features = false, features = "postgres,rustls" }
+"github:anomalyco/blood" = "0.0.25"
+postgres = "18.7"
 
 [env]
 # Each checkout or worktree gets its own cluster, with trust authentication on TCP
 # only. The port comes from the checkout path, so clusters in different worktrees
-# can run at the same time. Separate clusters are necessary because sqlx test
-# database names depend only on the test path. To use a different port, set
-# PGPORT and DATABASE_URL in mise.local.toml.
+# can run at the same time. To use a different port, set PGPORT and DATABASE_URL
+# in mise.local.toml.
+# The mise install is the pinned compiler. Blood must not switch to another one.
+BLOOD_TOOLCHAIN = "local"
 PGDATA = "{{config_root}}/.postgres"
 PGHOST = "127.0.0.1"
 PGPORT = '''{{ exec(command="echo $((20000 + $(printf %s '" ~ config_root ~ "' | cksum | cut -d ' ' -f1) % 10000))") }}'''
@@ -33,21 +33,27 @@ description = "Stop the local PostgreSQL cluster."
 run = 'pg_ctl --pgdata="$PGDATA" status >/dev/null && pg_ctl --pgdata="$PGDATA" --mode=fast stop || true'
 
 [tasks."db:setup"]
-description = "Start PostgreSQL, create the database, and apply migrations."
+description = "Start PostgreSQL and create the database."
 depends = ["db:start"]
-run = ["cargo sqlx database create", "cargo sqlx migrate run"]
+run = """
+if ! psql --dbname="$DATABASE_URL" --command=';' >/dev/null 2>&1; then createdb rally; fi
+"""
+
+[tasks.deps]
+description = "Fetch the locked Blood packages."
+run = "blood pkg fetch"
 
 [tasks.check]
 description = "Run all checks that must pass before a commit."
-depends = ["db:setup"]
-run = [
-  "cargo fmt --check",
-  "cargo clippy --all-targets --message-format short -- -D warnings",
-  "cargo test --message-format short",
-  "cargo sqlx prepare --check",
-]
+depends = ["db:setup", "deps"]
+run = ["blood check", "blood lint", "blood test"]
+
+[tasks.build]
+description = "Build the release binary as ./rally."
+depends = ["deps"]
+run = "blood build rally.main --release -o rally"
 
 [tasks.dev]
 description = "Run Rally with the settings from .env."
-depends = ["db:setup"]
-run = "cargo run"
+depends = ["db:setup", "deps"]
+run = "blood run --release"

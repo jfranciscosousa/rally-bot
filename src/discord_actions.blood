@@ -1,0 +1,32 @@
+/// The Discord requests that the scheduler makes (`DiscordActions` in `src/scheduler.rs`), as a
+/// service, so that tests can replace Discord.
+namespace rally
+
+/// Discord's JSON error code for "a thread already exists for this message".
+pub const THREAD_ALREADY_CREATED_CODE: u64 = 160004
+
+@derive(Eq, Show)
+pub enum ActionError {
+    /// `create_thread` only. The thread's ID is then the starter message's ID.
+    ThreadAlreadyCreated,
+    /// Any other failure, with the text of the `discord.Error`.
+    Failed(str),
+}
+
+pub shareable service DiscordActions {
+    /// With a `nonce`, send it with `enforce_nonce`, so that a repeat doesn't post twice.
+    /// `Client.create_message` can't do that: use `Client.request` with `message.to_body(nonce)`,
+    /// and set `allowed_mentions`, which `request` doesn't fill in.
+    fn post_message(channel: discord.ChannelId, message: discord.MessageOptions, nonce: Option<str>)
+        -> discord.MessageId fails { ActionError }
+    /// Refreshes the event post or the controls in its thread.
+    fn edit_event_message(channel: discord.ChannelId, message: discord.MessageId, edit: discord.MessageEdit)
+        fails { ActionError }
+    /// Archives a thread without locking it.
+    fn archive_thread(thread: discord.ChannelId) fails { ActionError }
+    /// Creates a public thread from a message, with a 7-day auto-archive. The implementation cuts
+    /// `title` to 100 characters.
+    fn create_thread(channel: discord.ChannelId, message: discord.MessageId, title: str) -> discord.ChannelId
+        fails { ActionError }
+    fn add_thread_member(thread: discord.ChannelId, user: discord.UserId) fails { ActionError }
+}

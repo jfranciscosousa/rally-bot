@@ -1,0 +1,63 @@
+namespace rally
+
+test "component IDs are written as before and read back" {
+    let event = ButtonEvent { id: 42 }
+    let cases: Vec<(ComponentId, str)> = [
+        (.Rsvp { event, status: .Going }, "rsvp:42:going"),
+        (.Rsvp { event, status: .Maybe }, "rsvp:42:maybe"),
+        (.Rsvp { event, status: .No }, "rsvp:42:no"),
+        (.Manage { event }, "manage:42"),
+        (.Calendar { event }, "calendar:42"),
+        (.Edit { event }, "edit:42"),
+        (.Cancel { event: ButtonEvent { id: std.i64.MAX } }, "cancel:9223372036854775807"),
+        (.Retry { interaction: ButtonRetry { id: std.u64.MAX } }, "retry:18446744073709551615"),
+    ]
+    for (id, text) in cases {
+        assert discord.custom_id(id) == text
+        assert ComponentId.parse(text) == .Some(id)
+    }
+}
+
+test "invalid and unknown component IDs are rejected" {
+    for text in [
+        "",
+        "unknown:1",
+        "manage",
+        "manage:",
+        "manage:0",
+        "calendar:0",
+        "edit:-1",
+        "edit:+1",
+        "edit: 1",
+        "edit:١",
+        "cancel:9223372036854775808",
+        "cancel:1:extra",
+        "rsvp:1",
+        "rsvp:1:",
+        "rsvp:0:going",
+        "rsvp:1:other",
+        "rsvp:1:going:extra",
+        "retry:0",
+        "retry:18446744073709551616",
+    ] {
+        assert ComponentId.parse(text) is .None
+    }
+}
+
+/// The library reads a click by the same rules as `parse`, and only in a server.
+test "a click on an old button reaches the handler" {
+    provide { discord.Live } {
+        let fake = discord.Fake.new()?
+        defer fake.close()
+        let click = fake.click("rsvp:42:maybe")
+        assert fake.handle(click) { ctx, id: ComponentId => try expect_maybe(ctx, id) } is .Handled
+        fake.leave_server()
+        let in_dm = fake.click("manage:42")
+        assert !(fake.handle(in_dm) { ctx, id: ComponentId => try expect_maybe(ctx, id) } is .Handled)
+    }
+}
+
+fn expect_maybe(ctx: discord.Context, id: ComponentId) needs { discord.Io } fails { discord.Error } {
+    assert id == .Rsvp { event: ButtonEvent { id: 42 }, status: .Maybe }
+    ctx.reply("ok")?
+}

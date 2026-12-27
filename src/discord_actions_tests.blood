@@ -1,0 +1,26 @@
+namespace rally
+
+/// Shows how a test replaces Discord.
+layer DiscordActions.Stub: DiscordActions {
+    fn post_message(_channel: discord.ChannelId, _message: discord.MessageOptions, _nonce: Option<str>)
+        -> discord.MessageId fails { ActionError } {
+        discord.MessageId.new(9)
+    }
+    fn edit_event_message(_channel: discord.ChannelId, _message: discord.MessageId, _edit: discord.MessageEdit)
+        fails { ActionError } {}
+    fn archive_thread(_thread: discord.ChannelId) fails { ActionError } {}
+    fn create_thread(_channel: discord.ChannelId, _message: discord.MessageId, _title: str)
+        -> discord.ChannelId fails { ActionError } {
+        fail .ThreadAlreadyCreated
+    }
+    fn add_thread_member(_thread: discord.ChannelId, _user: discord.UserId) fails { ActionError } {}
+}
+
+test "a layer can stand in for Discord" {
+    provide { DiscordActions.Stub } {
+        let channel = discord.ChannelId.new(2)
+        let id = DiscordActions.post_message(channel, .{ content: "hi" }, .Some("rsvp:1"))?
+        assert id.get() == 9
+        assert (try DiscordActions.create_thread(channel, id, "t")) is .Err(.ThreadAlreadyCreated)
+    }
+}

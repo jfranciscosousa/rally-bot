@@ -22,7 +22,9 @@ The **When** field accepts English dates such as `friday 8pm`, `31st december 7p
 
 - A Discord application with a bot user.
 - PostgreSQL.
-- Docker to run the image, or Rust 1.94 or later, OpenSSL development libraries, and `pkg-config` to build from source.
+- Docker to run the image, or Blood 0.0.25 and Clang 16 or later to build from source.
+
+Rally is moving from Rust to Blood. The Blood version does not handle events or health checks yet.
 
 ### Configure the Discord application
 
@@ -39,7 +41,7 @@ The **When** field accepts English dates such as `friday 8pm`, `31st december 7p
 | `DISCORD_TOKEN` | Yes | | Discord bot token. Keep it secret. |
 | `DATABASE_URL` | Yes | | PostgreSQL connection string. |
 | `HEALTH_PORT` | No | `8080` | Port for the homepage and `/health`. |
-| `RUST_LOG` | No | `info` | Log filter. Rally writes JSON logs to stdout. |
+| `LOG_LEVEL` | No | `info` | `trace`, `debug`, `info`, `warn`, or `error`. |
 
 See [`.env.example`](.env.example).
 
@@ -56,7 +58,8 @@ From source:
 
 ```sh
 set -a; . ./.env; set +a
-cargo run --release
+blood pkg fetch
+blood run --release
 ```
 
 Rally does not read `.env` files itself. Export the variables before you start it.

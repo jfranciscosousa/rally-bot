@@ -1,0 +1,74 @@
+/// Configuration from environment variables.
+namespace rally
+
+pub const DEFAULT_HEALTH_PORT: u64 = 8080
+
+/// Everything Rally reads from the environment.
+pub struct Config {
+    /// Never print this. `discord.cli.run` reads `DISCORD_TOKEN` itself.
+    pub discord_token: std.Redacted<str>,
+    /// A `postgres://` URL. It can hold a password, so never print it.
+    pub database_url: std.Redacted<str>,
+    /// From 1 to 65535.
+    pub health_port: u64,
+    pub log_level: std.log.Level,
+}
+
+@derive(Eq, Show)
+pub enum ConfigError {
+    Missing { name: str },
+    NonUnicode { name: str },
+    Invalid { name: str, expected: str },
+}
+
+/// The text after `Invalid configuration: ` on standard error. CI matches it exactly.
+pub fn ConfigError.message(e: ConfigError) -> str {
+    match e {
+        .Missing { name } => "$name is required and must not be empty",
+        .NonUnicode { name } => "$name must be valid UTF-8",
+        .Invalid { name, expected } => "$name must be $expected",
+    }
+}
+
+/// Reads all settings. Fails at the first bad one, in the order of [[Config]].
+pub fn Config.from_env() -> Config needs { std.sys.Env } fails { ConfigError } {
+    Config {
+        discord_token: std.Redacted.new(required("DISCORD_TOKEN")?),
+        database_url: std.Redacted.new(required("DATABASE_URL")?),
+        health_port: health_port_from_env()?,
+        log_level: log_level_from_env()?,
+    }
+}
+
+/// The port alone, so that `healthcheck` needs no bot credentials.
+pub fn health_port_from_env() -> u64 needs { std.sys.Env } fails { ConfigError } {
+    let text = optional("HEALTH_PORT")? ?? return DEFAULT_HEALTH_PORT
+    let bad = ConfigError.Invalid { name: "HEALTH_PORT", expected: "a port number from 1 to 65535" }
+    let port = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow {} => fail bad }
+    if port == 0 || port > 65535 { fail bad }
+    port
+}
+
+priv fn log_level_from_env() -> std.log.Level needs { std.sys.Env } fails { ConfigError } {
+    let text = optional("LOG_LEVEL")? ?? return .Info
+    match text {
+        "trace" => .Trace,
+        "debug" => .Debug,
+        "info" => .Info,
+        "warn" => .Warn,
+        "error" => .Error,
+        _ => fail .Invalid { name: "LOG_LEVEL", expected: "trace, debug, info, warn or error" },
+    }
+}
+
+priv fn required(name: str) -> str needs { std.sys.Env } fails { ConfigError } {
+    let value = optional(name)? ?? fail .Missing { name: name.clone() }
+    if value.trim().is_empty() { fail .Missing { name: name.clone() } }
+    value
+}
+
+priv fn optional(name: str) -> Option<str> needs { std.sys.Env } fails { ConfigError } {
+    std.sys.Env.var_strict(name) catch {
+        std.Malformed { .. } => fail .NonUnicode { name: name.clone() }
+    }
+}
