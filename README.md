@@ -22,9 +22,7 @@ The **When** field accepts English dates such as `friday 8pm`, `31st december 7p
 
 - A Discord application with a bot user.
 - PostgreSQL.
-- Docker to run the image, or Blood 0.0.25 and Clang 16 or later to build from source.
-
-Rally runs on Blood. The Rust source is kept as a reference.
+- Docker to run the image, or [Blood](https://github.com/anomalyco/blood) 0.0.25 and Clang 16 or later to build from source.
 
 ### Configure the Discord application
 
@@ -78,7 +76,7 @@ To share the homepage, route a public HTTPS domain to `HEALTH_PORT`. Rally build
 
 ### Health checks
 
-`GET /health` returns `200` only when the Discord gateway is connected and the database responds. The Docker image has no shell or curl, so it uses `/bot healthcheck` as its `HEALTHCHECK`.
+`GET /health` returns `200` only when the Discord gateway is connected and the database responds. The Docker image uses `/bot healthcheck` as its `HEALTHCHECK`.
 
 ## Add an event to your calendar
 

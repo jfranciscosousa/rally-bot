@@ -4,7 +4,7 @@ These instructions apply to people and coding agents. See [README.md](README.md)
 
 Rally is a Discord bot that helps a group plan events. One instance serves many servers. The goal is a small, reliable bot that is simple to run and maintain.
 
-Rally runs on [Blood](https://github.com/anomalyco/blood) 0.0.25. The Docker image and CI build only the Blood code. The Rust sources in `src/` are the reference for the Blood port.
+Rally runs on [Blood](https://github.com/anomalyco/blood) 0.0.25, a new language that is still pre-alpha. Do not guess its syntax or its library functions. See [Look things up](#look-things-up).
 
 Stack: Blood, [discord.blood](https://github.com/infinitytmbots/discord.blood) 0.5.1, PostgreSQL 18 with `sql.pg`, `time`, and `http`.
 
@@ -12,69 +12,55 @@ See [maintenance notes](docs/maintenance.md) for dependency and deployment detai
 
 ## Layout
 
-Blood (namespace `rally`; tests are in sibling `*_tests.blood` files):
+All code is in the namespace `rally`. Tests are in sibling `*_tests.blood` files.
 
 - `package.blood`, `package.lock`: Dependencies and capabilities.
-- `src/main.blood`: Startup, Discord event routing, and the per-event database layer.
+- `src/main.blood`: Startup, Discord event routing, and the database layer for each event.
 - `src/config.blood`: Environment variables.
 - `src/event.blood`, `src/rsvp.blood`, `src/settings.blood`: Domain types.
-- `src/ids.blood`: Discord ID conversion for Postgres.
-- `src/zone.blood`: Timezones.
-- `src/component_id.blood`: Button IDs.
+- `src/ids.blood`, `src/zone.blood`: Discord ID conversion and timezones.
 - `src/commands/`: Slash commands and the **Add to calendar** message command.
-- `src/event_form.blood`: Form fields, validation, and restart-safe form state.
-- `src/retry.blood`: In-memory cache for invalid creation drafts.
-- `src/manage.blood`: Manage, Edit, and Cancel handlers.
-- `src/interaction_events.blood`: RSVP handler and shared event lookup and refresh.
+- `src/interactions/`: Button IDs and handlers, the event form, and the drafts for **Try again**.
+- `src/render.blood`: Event embeds and buttons.
 - `src/calendar.blood`: `.ics` and Google Calendar exports.
-- `src/logging.blood`: JSON logs and Discord notices.
-- `src/discord_actions.blood`: The Discord requests of the scheduler.
+- `src/timeparse.blood`: Date and duration parsers.
 - `src/scheduler.blood`: Reminders, event jobs, thread setup, and the poll loop.
-- `src/db/pool.blood`: Pool limits.
-- `src/db/settings.blood`, `src/db/events.blood`, `src/db/rsvps.blood`: Queries and scheduler claims.
-- `src/db/convert.blood`: Timestamp conversion.
-- `src/db/migrate.blood`: Startup migrations. It repeats `migrations/*.sql`.
-- `src/db/baseline.blood`: One-time switch from SQLx. Delete it after production has switched.
-- `src/web.blood`: Web server, `/health`, and the bot run next to them.
-- `src/health.blood`: Database check of `/health`, with a pool of one connection.
-- `src/gateway_status.blood`: Gateway state of `/health`.
-- `src/homepage.blood`: Homepage, invite link, permissions, and icon. It holds the only copy of the HTML and the SVG.
-
-Rust reference:
-
-- `src/main.rs`: Startup, shared state, and Discord event wiring.
-- `src/config.rs`: Environment variables.
-- `src/commands/`: Slash commands.
-- `src/calendar.rs`: **Add to calendar** button, message command, and `.ics` export.
-- `src/interactions/`: Button and modal handlers, routed by custom ID.
-- `src/db/`: Domain types, SQLx queries, and scheduler claims.
-- `src/render.rs`: Embed and button builders.
-- `src/timeparse.rs`: Date and duration parsers.
-- `src/scheduler.rs`: Reminders and event jobs.
-- `src/health.rs`: Web server, `/health`, and the `healthcheck` subcommand.
-- `src/homepage.rs`: Homepage, invite link, and icon. Its content is now in `src/homepage.blood`, so the Rust code no longer compiles.
-- `assets/avatar.png`: Discord app icon, a square export of the icon in `src/homepage.blood`.
-- `migrations/`: Database schema.
-- `.sqlx/`: Offline query metadata for builds without a database.
+- `src/discord_actions.blood`: Discord requests that the scheduler and the handlers share. Tests replace this service.
+- `src/logging.blood`: JSON logs and Discord notices.
+- `src/db/`: Connection pool, migrations, queries, and scheduler claims.
+- `src/web/`: Web server, homepage, `/health`, and the gateway state.
+- `scripts/smoke-image.sh`: Startup tests for the Docker image.
+- `assets/avatar.png`: Discord app icon, a square export of the icon in `src/web/homepage.blood`.
 
 ## Design rules
 
 - State must survive restarts. Buttons, modals, and scheduled jobs must work after a redeploy.
-- Route all buttons through the global interaction handler by custom ID, for example `rsvp:{event_id}:going`. Do not use collectors, because they do not survive restarts.
+- Route all buttons through the global interaction handler by custom ID, for example `rsvp:{event_id}:going`. Do not wait for a click or a form in memory, because that does not survive restarts.
+- Do not trust the state in a form ID or a button ID. It passes through the user's Discord client. Check permissions, the server, and the channel again when it comes back.
 - Every server has its own settings and events. Scope all queries for commands and buttons by server.
 - The scheduler polls every 30 seconds. The jobs come from event columns, not from a jobs table. Each job claims rows with `FOR UPDATE SKIP LOCKED` and sets its marker column in the same transaction, so a job runs only once.
 - Rally uses only the `GUILDS` intent. Do not add privileged intents.
 - `/health` must return `200` only when the gateway is connected and the database responds.
-- Keep `render.rs` and `timeparse.rs` free of Discord API and database calls, so unit tests can cover them directly.
+- Keep `render.blood`, `calendar.blood`, and `timeparse.blood` free of Discord requests and database calls, so unit tests can cover them directly.
+- The pool has 5 connections. Do not call `setup_thread`, `post_thread_event`, or `refresh_event_posts` inside your own transaction. That can block the pool.
 
 ## Conventions
 
-- Use `blood guide`, `blood map --sig`, and `blood show --docs` before you write Blood.
-- Put each `provide` in `main` or in a test.
-- Do not print the token or the database URL.
+- Declare what a function uses in `needs` and how it fails in `fails`. Give each error type its own arm where the log needs the detail.
+- Put each `provide` in `main` or in a test. The exceptions are the named helpers in `main.blood` that give the database to a handler or the scheduler, because `sql.Db` does not cross into another thread.
+- A trap stops the whole bot. Use `get_view`, checked conversions, and saturating arithmetic for user input.
+- Do not log the token, the database URL, or form text.
 - Use Discord ID types in the code and `i64` in PostgreSQL. Convert with `encode_snowflake` and `decode_snowflake`.
-- Add a new migration for each schema change, in `migrations/` and in `src/db/migrate.blood`. Do not edit a migration that is on `master`.
+- Bind every SQL value with `sql"... $value"`.
 - To run several queries in one transaction, wrap the calls in `sql.tx` and `provide { sql.InTx(tx.id()) }`. A query that locks a row needs this.
+- Add a new migration to `src/db/migrate.blood` for each schema change, and its checksum to `scripts/fixtures/migration-checksums.txt`. Do not edit a migration that is on `master`.
+- Test handlers with `discord.Fake` and a real PostgreSQL database. Always assert the outcome, for example `is .Handled`, because a failed handler does not fail the test.
+
+### Look things up
+
+- `blood guide list` lists the language topics. `blood guide std` lists the standard library.
+- `blood map --sig 'discord.Context.*'` shows signatures. `blood show --docs NAME` shows one item.
+- Read the skills at the pinned versions: [Blood](https://github.com/anomalyco/blood/blob/v0.0.25/skills/blood/SKILL.md) and [discord.blood](https://github.com/infinitytmbots/discord.blood/blob/v0.5.1/skills/discord-blood/SKILL.md).
 
 ## Set up
 
