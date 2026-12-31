@@ -1,12 +1,12 @@
 namespace rally
 
 priv fn rally_handle(fake: discord.Fake, pool: sql.pg.Pool, cache: RetryCache, event: discord.Event) -> discord.Outcome<str>
-    needs { discord.Io, DiscordActions, Timezones, std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } {
+    needs { discord.Io, DiscordActions, Timezones, std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, std.tasks.Tasks } {
     fake.handle(event) { ctx, incoming => handle_with_pool(pool, cache, ctx, incoming) }
 }
 
 priv fn rally_typed(fake: discord.Fake, pool: sql.pg.Pool, cache: RetryCache, text: str) -> discord.Outcome<str>
-    needs { discord.Io, DiscordActions, Timezones, std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } fails { discord.Error } {
+    needs { discord.Io, DiscordActions, Timezones, std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, std.tasks.Tasks } fails { discord.Error } {
     fake.run(text) { ctx, incoming => handle_with_pool(pool, cache, ctx, incoming) }?
 }
 
@@ -80,7 +80,7 @@ priv fn stub_event_thread(fake: discord.Fake, starter: u64) {
 }
 
 test "event opens its form and creates an event after a restart" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
       provide { discord.Live, Timezones.Listed(list_timezone_names(ZONEINFO_DIR)?) } {
         let db = migrated()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
@@ -113,9 +113,9 @@ test "event opens its form and creates an event after a restart" {
             reply_is(fake, "Only the person who opened this form can submit it.")
             let stale = modal.clone()
             let raw = modal.custom_id[6..modal.custom_id.len()].clone()
-            let .Some(state) = discord.InCustomId.from_part<FormState>(move raw) else { assert false; return }
+            let .Some(state) = discord.kit.InCustomId.from_part<FormState>(move raw) else { assert false; return }
             state.expires = 0
-            stale.custom_id = "event:${discord.InCustomId.to_part(state)}"
+            stale.custom_id = "event:${discord.kit.InCustomId.to_part(state)}"
             assert rally_handle(fake, pool, another_cache, form_submission(fake, stale, "Game night", "tomorrow 9pm")) is .Handled
             reply_is(fake, "This form expired. Open it again.")
             assert event_row_count()? == 0
@@ -138,7 +138,7 @@ test "event opens its form and creates an event after a restart" {
 }
 
 test "Try again restores a draft only for its owner and only once" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
       provide { discord.Live, Timezones.Listed(["Europe/Lisbon", "UTC"]) } {
         let db = migrated()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?

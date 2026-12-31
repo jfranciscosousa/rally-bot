@@ -13,7 +13,7 @@ priv fn fake_callback(event: discord.Event) -> str {
 }
 
 priv fn assert_creation_failure(fake: discord.Fake, pool: sql.pg.Pool, cache: RetryCache, stage: CreateFailure)
-    needs { discord.Io, DiscordActions, Timezones, std.Log, sql.Db, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks }
+    needs { discord.Io, DiscordActions, Timezones, std.Log, sql.Db, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, std.tasks.Tasks }
     fails { sql.Error } {
     let command = fake.command("event")
     if stage == .Open { refuse(fake, fake_callback(command)) }
@@ -67,7 +67,7 @@ priv fn assert_creation_failure(fake: discord.Fake, pool: sql.pg.Pool, cache: Re
 }
 
 test "creation rolls back on parent failure but keeps a published event on later Discord failures" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
       provide { discord.Live, Timezones.Listed(["Europe/Lisbon"]) } {
         let db = migrated()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
@@ -94,7 +94,7 @@ test "creation rolls back on parent failure but keeps a published event on later
 }
 
 test "a forged channel in the form does not move the event post" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
       provide { discord.Live, Timezones.Listed(["Europe/Lisbon"]) } {
         let db = migrated()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
@@ -109,11 +109,11 @@ test "a forged channel in the form does not move the event post" {
             configure_event_test()?
             assert rally_handle(fake, pool, cache, fake.command("event")) is .Handled
             let .Some(modal) = fake.form() else { assert false; return }
-            let .Some(state) = discord.InCustomId.from_part<FormState>(modal.custom_id[6..].clone()) else { assert false; return }
+            let .Some(state) = discord.kit.InCustomId.from_part<FormState>(modal.custom_id[6..].clone()) else { assert false; return }
             let .Create(options) = state.target else { assert false; return }
             let forged = CreateOptions { channel: discord.ChannelId.new(999), ..options.clone() }
             state.target = .Create(move forged)
-            modal.custom_id = "event:${discord.InCustomId.to_part<FormState>(state)}"
+            modal.custom_id = "event:${discord.kit.InCustomId.to_part<FormState>(state)}"
             stub_event_thread(fake, 301)
             assert rally_handle(fake, pool, cache, form_submission(fake, modal, "Game night", "tomorrow 9pm")) is .Handled
             assert requests_to(fake, "POST /channels/999/messages") == 0

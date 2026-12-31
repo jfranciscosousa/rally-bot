@@ -8,14 +8,16 @@ struct Scratch { name: str, url: str }
 struct DatabaseUrlNotSet {}
 
 /// Fails the test when `DATABASE_URL` is missing, so that CI cannot pass without a database.
-fn Scratch.create() -> Scratch needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots } fails { sql.Error, std.os.Errno, DatabaseUrlNotSet } {
+fn Scratch.create() -> Scratch needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { sql.Error, std.os.Errno, DatabaseUrlNotSet } {
     let url = std.sys.Env.var("DATABASE_URL") ?? fail DatabaseUrlNotSet {}
     let name = "rally_test_"
     for byte in std.sys.Random.bytes(8)? {
         name.push_u64(byte.to_u64())
     }
     let db = Scratch { name, url }
-    provide { sql.pg.Open(database_pool_config(db.url)?) } {
+    let pool = sql.pg.Pool.open(database_pool_config(db.url)?)?
+    defer pool.close()
+    provide { sql.pg.Pooled(pool) } {
         sql.exec_script("CREATE DATABASE ${db.name}")?
     }
     db
@@ -30,8 +32,10 @@ fn Scratch.pool_config(db: Scratch) -> sql.pg.PoolConfig fails { sql.Error } {
     config
 }
 
-fn Scratch.destroy(db: Scratch) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error } {
-    provide { sql.pg.Open(database_pool_config(db.url)?) } {
+fn Scratch.destroy(db: Scratch) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { sql.Error } {
+    let pool = sql.pg.Pool.open(database_pool_config(db.url)?)?
+    defer pool.close()
+    provide { sql.pg.Pooled(pool) } {
         sql.exec_script("DROP DATABASE ${db.name} WITH (FORCE)")?
     }
 }

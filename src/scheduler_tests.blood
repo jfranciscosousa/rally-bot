@@ -163,9 +163,11 @@ fn channel(id: u64) -> discord.ChannelId { discord.ChannelId.new(id) }
 fn user(id: u64) -> discord.UserId { discord.UserId.new(id) }
 
 /// A scratch database with the schema. The migrator needs two connections, so it has its own pool.
-fn migrated() -> Scratch needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots } fails { sql.Error, std.os.Errno, DatabaseUrlNotSet, BaselineError } {
+fn migrated() -> Scratch needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { sql.Error, std.os.Errno, DatabaseUrlNotSet, BaselineError } {
     let db = Scratch.create()?
-    provide { sql.pg.Open(db.pool_config()?) } {
+    let pool = sql.pg.Pool.open(db.pool_config()?)?
+    defer pool.close()
+    provide { sql.pg.Pooled(pool) } {
         let _ = migrate_database()?
     }
     db
@@ -207,7 +209,7 @@ fn fails_tick(now: std.time.Timestamp) -> bool
 fn elapsed_ms(since: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - since) / 1_000_000 }
 
 test "reminder_posts_once_with_exact_mentions" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -233,7 +235,7 @@ test "reminder_posts_once_with_exact_mentions" {
 }
 
 test "large_reminder_is_split" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -267,7 +269,7 @@ test "large_reminder_is_split" {
 }
 
 test "posts_full_event_in_thread_once_and_disables_rsvps_on_end" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -314,7 +316,7 @@ test "posts_full_event_in_thread_once_and_disables_rsvps_on_end" {
 fn Edited.clone_edit(e: Edited) -> discord.MessageEdit { e.edit.clone() }
 
 test "refresh_updates_both_copies_after_an_rsvp_and_edit" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -351,7 +353,7 @@ test "refresh_updates_both_copies_after_an_rsvp_and_edit" {
 }
 
 test "retries_a_failed_controls_post_without_blocking_others" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -374,7 +376,7 @@ test "retries_a_failed_controls_post_without_blocking_others" {
 }
 
 test "thread_retry_reuses_starter_after_create_failure" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -402,7 +404,7 @@ test "thread_retry_reuses_starter_after_create_failure" {
 }
 
 test "late_reminder_is_skipped" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -417,7 +419,7 @@ test "late_reminder_is_skipped" {
 }
 
 test "ended_edits_message_once" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -432,7 +434,7 @@ test "ended_edits_message_once" {
 }
 
 test "archive_once_and_never_for_cancelled" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -450,7 +452,7 @@ test "archive_once_and_never_for_cancelled" {
 }
 
 test "thread_retry_creates_and_adds_members" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -490,7 +492,7 @@ test "thread_retry_creates_and_adds_members" {
 }
 
 test "failing_create_thread_does_not_block_others" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -509,7 +511,7 @@ test "failing_create_thread_does_not_block_others" {
 }
 
 test "a request that never answers is cancelled after 5 seconds and blocks nothing else" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -544,7 +546,7 @@ test "a request that never answers is cancelled after 5 seconds and blocks nothi
 }
 
 test "both posts are edited at the same time" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -560,7 +562,7 @@ test "both posts are edited at the same time" {
 }
 
 test "two schedulers at once send one reminder and one controls post" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -583,7 +585,7 @@ test "two schedulers at once send one reminder and one controls post" {
 struct Crash {}
 
 test "after a restart, a claimed reminder or archive is not sent, and an uncommitted post is repeated" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)
@@ -660,7 +662,7 @@ fn wait_for_edits(fake: Fake, count: u64, start: u64) needs { std.sys.Clock, std
 }
 
 test "the loop ticks at once, repeats and stops" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         let fake = Fake.new()
         defer Fake.close(move fake)

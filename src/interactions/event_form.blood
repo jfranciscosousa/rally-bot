@@ -29,26 +29,26 @@ pub struct FormState {
 
 pub const FORM_TTL_SECONDS: u64 = 900
 
-@derive(discord.Modals)
+@derive(discord.kit.Modals)
 pub enum EventForm {
-    @discord.Modals(name: "event", title: "Event", guild_only)
+    @discord.kit.Modals(name: "event", title: "Event")
     Event {
-        @discord.Modals(state)
+        @discord.kit.Modals(state)
         state: FormState,
         /// Title
-        @discord.Modals(max_length: 100)
+        @discord.kit.Modals(max_length: 100)
         title: str,
         /// When
-        @discord.Modals(placeholder: "friday 8pm")
+        @discord.kit.Modals(placeholder: "friday 8pm")
         when: str,
         /// Duration
-        @discord.Modals(placeholder: "3h")
+        @discord.kit.Modals(placeholder: "3h")
         duration: Option<str>,
         /// Location
-        @discord.Modals(max_length: 1024)
+        @discord.kit.Modals(max_length: 1024)
         location: Option<str>,
         /// Description
-        @discord.Modals(paragraph)
+        @discord.kit.Modals(paragraph)
         description: Option<str>,
     },
 }
@@ -67,7 +67,7 @@ pub fn form_seconds() -> u64 needs { std.sys.Clock } {
 }
 
 /// The five fixed-width words use 54 characters. An empty zone suffix identifies an edit.
-impl discord.InCustomId for FormState {
+impl discord.kit.InCustomId for FormState {
     fn to_part(state: Self) -> str {
         let (guild, id, extra, zone) = match state.target {
             .Create(c) => (c.guild, c.channel.get(), (c.reminder.map { move m => m.to_i64() } ?? std.i64.MIN), c.zone.clone()),

@@ -22,7 +22,7 @@ The **When** field accepts English dates such as `friday 8pm`, `31st december 7p
 
 - A Discord application with a bot user.
 - PostgreSQL.
-- Docker to run the image, or [Blood](https://github.com/anomalyco/blood) 0.0.25 and Clang 16 or later to build from source.
+- Docker to run the image, or [Blood](https://github.com/anomalyco/blood) 0.0.28 and Clang 16 or later to build from source.
 
 ### Configure the Discord application
 

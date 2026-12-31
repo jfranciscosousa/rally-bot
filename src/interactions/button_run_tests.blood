@@ -21,7 +21,7 @@ priv fn calendar_menu(fake: discord.Fake, id: i64, author: u64) -> discord.Event
 }
 
 test "RSVP clicks serialize both posts and reject closed or foreign events" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
       provide { discord.Live, Timezones.Listed(["UTC"]) } {
         let db = migrated()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
@@ -36,6 +36,10 @@ test "RSVP clicks serialize both posts and reject closed or foreign events" {
             let saved = fixture_event(home())?
             let event = click_id(saved)
             let going = fake.click(ComponentId.Rsvp { event, status: .Going })
+            let .InteractionCreate(i) = fake.click("rsvp:${event.id}:going") else { assert false; return }
+            let direct = discord.Event.InteractionCreate(discord.Interaction { guild_id: .None, member: .None, ..i.clone() })
+            assert rally_handle(fake, pool, cache, direct) is .Handled
+            assert Rsvp.list(saved.id)?.is_empty()
             let maybe = set_actor(fake.click(ComponentId.Rsvp { event, status: .Maybe }), 501, 200)
             let (first, second) = all {
                 rally_handle(fake, pool, cache, going),
@@ -73,7 +77,7 @@ test "RSVP clicks serialize both posts and reject closed or foreign events" {
 }
 
 test "Manage Edit Cancel and Calendar use the saved server and current permissions" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
       provide { discord.Live, Timezones.Listed(["UTC"]) } {
         let db = migrated()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?

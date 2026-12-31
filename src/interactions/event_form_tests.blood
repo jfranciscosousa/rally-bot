@@ -74,10 +74,10 @@ test "each timezone fits in a modal custom ID with full size snowflakes" {
                 }),
             }
             let data = discord.ModalData {
-                custom_id: "event:${discord.InCustomId.to_part(state)}", fields: [], resolved: discord.Resolved {},
+                custom_id: "event:${discord.kit.InCustomId.to_part(state)}", fields: [], resolved: discord.Resolved {},
             }
             assert data.custom_id.len() <= 100
-            let .Some(decoded) = discord.InCustomId.from_part<FormState>(discord.InCustomId.to_part(state)) else { assert false; continue }
+            let .Some(decoded) = discord.kit.InCustomId.from_part<FormState>(discord.kit.InCustomId.to_part(state)) else { assert false; continue }
             assert decoded.owner == state.owner && decoded.expires == state.expires
             let .Create(c) = decoded.target else { assert false; continue }
             assert c.guild.get() == big && c.channel.get() == big && c.zone == name && c.reminder is .None

@@ -13,25 +13,25 @@ pub struct ButtonRetry { pub id: u64 }
 /// Every button. Use a variant as the ID of a `discord.Button`, and put `ComponentId` into the bot's
 /// `discord.Events` enum to receive the clicks. They work only in servers. Renaming a variant or
 /// a field's order breaks old messages.
-@derive(discord.Components, Copy, Eq, Show)
+@derive(discord.kit.Components, Copy, Eq, Show)
 pub enum ComponentId {
     /// `rsvp:{event}:{going|maybe|no}`
-    @discord.Components(guild_only)
+    @discord.kit.Components(everyone)
     Rsvp { event: ButtonEvent, status: RsvpStatus },
     /// `manage:{event}`
-    @discord.Components(guild_only)
+    @discord.kit.Components(everyone)
     Manage { event: ButtonEvent },
     /// `calendar:{event}`
-    @discord.Components(guild_only)
+    @discord.kit.Components(everyone)
     Calendar { event: ButtonEvent },
     /// `edit:{event}`
-    @discord.Components(guild_only)
+    @discord.kit.Components(everyone)
     Edit { event: ButtonEvent },
     /// `cancel:{event}`
-    @discord.Components(guild_only)
+    @discord.kit.Components(everyone)
     Cancel { event: ButtonEvent },
     /// `retry:{interaction}`
-    @discord.Components(guild_only)
+    @discord.kit.Components(everyone)
     Retry { interaction: ButtonRetry },
 }
 
@@ -40,7 +40,7 @@ pub fn ComponentId.parse(custom_id: str) -> Option<ComponentId> {
     let data = discord.ComponentData {
         custom_id: custom_id.clone(), kind: .Button, id: .None, values: [], resolved: discord.Resolved {},
     }
-    try { .Some(discord.Components.read<ComponentId>(data)?) } catch {
+    try { .Some(discord.kit.Components.read<ComponentId>(data)?) } catch {
         std.NotFound {} => .None,
         // An event or retry ID that `from_part` refused, or a status that isn't a choice.
         discord.Invalid.Outdated(_) => .None,
@@ -57,7 +57,7 @@ priv fn decimal(text: str) -> Option<u64> {
     .Some(std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow {} => return .None })
 }
 
-impl discord.InCustomId for ButtonEvent {
+impl discord.kit.InCustomId for ButtonEvent {
     fn to_part(x: Self) -> str { "${x.id}" }
     fn from_part(move text: str) -> Option<Self> {
         let n = decimal(text) ?? return .None
@@ -66,7 +66,7 @@ impl discord.InCustomId for ButtonEvent {
     }
 }
 
-impl discord.InCustomId for ButtonRetry {
+impl discord.kit.InCustomId for ButtonRetry {
     fn to_part(x: Self) -> str { "${x.id}" }
     fn from_part(move text: str) -> Option<Self> {
         let id = decimal(text) ?? return .None
