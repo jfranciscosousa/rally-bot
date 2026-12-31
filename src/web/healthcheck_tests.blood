@@ -14,7 +14,7 @@ test "healthcheck accepts only status 200 without bot configuration" {
 }
 
 test "healthcheck rejects a closed port" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
         let listener = http.listen(0)?
         let port = std.sys.Net.local_port(listener) ?? 0
         std.sys.Net.close(move listener)?
@@ -24,7 +24,7 @@ test "healthcheck rejects a closed port" {
 }
 
 test "healthcheck gives up on a server that never answers after 3 seconds" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
         // The kernel accepts the connection, and nobody reads from it.
         let listener = http.listen(0)?
         defer std.sys.Net.close(move listener) ?? ()
@@ -37,8 +37,8 @@ test "healthcheck gives up on a server that never answers after 3 seconds" {
 }
 
 /// The real `healthcheck` against `port` on this machine.
-fn healthcheck_on(port: u16) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
-    provide { std.sys.Env.Test, http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
+fn healthcheck_on(port: u16) -> u8 needs { http.Client, std.sys.Stdio } {
+    provide { std.sys.Env.Test } {
         std.sys.Env.TestControl.set("HEALTH_PORT", "$port")
         healthcheck()
     }

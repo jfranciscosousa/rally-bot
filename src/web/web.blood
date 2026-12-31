@@ -6,7 +6,7 @@ priv struct HealthBody { db: bool, gateway: bool, tasks: bool }
 
 /// The routes. `page` comes from [[homepage]], and `pool` from [[health_pool_config]].
 pub layer Web(status: GatewayStatus, pool: sql.pg.Pool, page: str): http.App
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, std.Log, std.tasks.Tasks } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/health", 1)?

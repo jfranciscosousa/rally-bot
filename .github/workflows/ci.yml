@@ -16,8 +16,8 @@ jobs:
   checks:
     runs-on: ubuntu-24.04
     env:
-      BLOOD_VERSION: 0.0.25
-      BLOOD_SHA256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+      BLOOD_VERSION: 0.0.28
+      BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
       BLOOD_TOOLCHAIN: local
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/rally
     services:

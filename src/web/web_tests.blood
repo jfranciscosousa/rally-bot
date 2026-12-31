@@ -1,7 +1,7 @@
 namespace rally
 
 test "router checks gateway and database" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.tasks.PoolTasks, std.Log.Null, http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(scratch_health_config(db)?)?
         defer pool.close()
@@ -37,7 +37,7 @@ test "router checks gateway and database" {
 }
 
 test "an idle partial request does not block health checks" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.tasks.PoolTasks, std.Log.Null, http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(scratch_health_config(db)?)?
         defer pool.close()
@@ -65,7 +65,7 @@ test "an idle partial request does not block health checks" {
 }
 
 test "homepage serves the guild invite without a gateway or database" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.tasks.PoolTasks, std.Log.Null, http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
         // Nothing listens on port 1.
         let pool = sql.pg.Pool.open(health_pool_config("postgres://postgres@127.0.0.1:1/rally")?)?
         defer pool.close()
@@ -88,8 +88,9 @@ test "homepage serves the guild invite without a gateway or database" {
 
                 assert page.0 == 200
                 assert page.1 == "text/html; charset=utf-8"
-                assert page.2.starts_with("<!doctype html>\n")
-                assert page.2.ends_with("</html>\n")
+                assert page.2.starts_with("<!doctype html>")
+                assert page.2.trim().ends_with("</html>")
+                assert page.2.contains("<style>") && !page.2.contains("<script")
                 assert page.2.contains("href=\"/favicon.svg\"")
                 assert page.2.contains("Add Rally to Discord")
                 assert page.2.contains("href=\"https://discord.com/oauth2/authorize?client_id=42&amp;integration_type=0&amp;scope=bot%20applications.commands&amp;permissions=326417566720\"")
@@ -105,7 +106,7 @@ test "homepage serves the guild invite without a gateway or database" {
 }
 
 test "a database that never answers makes each check fail after 2 seconds" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.tasks.PoolTasks, std.Log.Null, http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
         let database = http.listen(0)?
         defer std.sys.Net.close(move database) ?? ()
         let url = "postgres://postgres@127.0.0.1:${std.sys.Net.local_port(database)?}/rally?sslmode=disable"
@@ -128,7 +129,7 @@ test "a database that never answers makes each check fail after 2 seconds" {
 }
 
 test "a full pool does not hang the database check" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.tasks.PoolTasks, std.Log.Null, http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(scratch_health_config(db)?)?
         defer pool.close()
@@ -147,20 +148,24 @@ test "a full pool does not hang the database check" {
 
 test "health is down before the first connection and while reconnecting, and up after a resume" {
     // A refused connection makes the time before the first `READY` long enough to see.
-    provide { discord.Live } {
-        let states = gateway_states([.RefuseConnection], [.RefuseConnection, .Break])?
-        assert states.seen == [false, true, false, true]
-        assert states.logins == 1
-        assert states.resumes == 1
+    provide { discord.Live, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
+        provide { http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
+            let states = gateway_states([.RefuseConnection], [.RefuseConnection, .Break])?
+            assert states.seen == [false, true, false, true]
+            assert states.logins == 1
+            assert states.resumes == 1
+        }
     }
 }
 
 test "health is down after a lost session, and up again with a new one" {
-    provide { discord.Live } {
-        let states = gateway_states([], [.ForgetSession, .Break])?
-        assert states.seen == [true, false, true]
-        assert states.logins == 2
-        assert states.resumes == 1
+    provide { discord.Live, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
+        provide { http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
+            let states = gateway_states([], [.ForgetSession, .Break])?
+            assert states.seen == [true, false, true]
+            assert states.logins == 2
+            assert states.resumes == 1
+        }
     }
 }
 
@@ -174,7 +179,7 @@ struct GatewayStates {
 /// Runs the bot against a fake gateway. `before` goes wrong before the first connection, and `later`
 /// once the bot is connected.
 fn gateway_states(before: Vec<discord.gateway.Fault>, later: Vec<discord.gateway.Fault>) -> GatewayStates
-    needs { discord.Io, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio }
+    needs { discord.Io, http.Client, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, std.sys.Stdio }
     fails { sql.Error, std.sys.IoError, discord.Error } {
     let pool = sql.pg.Pool.open(health_pool_config(std.sys.Env.var("DATABASE_URL") ?? "")?)?
     defer pool.close()
@@ -193,7 +198,7 @@ fn gateway_states(before: Vec<discord.gateway.Fault>, later: Vec<discord.gateway
     provide { Web(status, pool, ""), std.Log.Null } {
         scope {
             let driver = fork { drive_gateway(gateway, client, port, before, later, seen) }
-            let ended = run_with_web(client, listener, status) { _ctx, _id: ComponentId => Result<(), str>.Ok(()) }
+            let ended = run_with_web(client, listener, status) { _ctx, _event: RallyEvent => Result<(), str>.Ok(()) }
             driver.join_ok()
             assert ended is .Ok(_)
         }
@@ -212,7 +217,7 @@ fn drive_gateway(
     before: Vec<discord.gateway.Fault>,
     later: Vec<discord.gateway.Fault>,
     seen: std.sync.Mutex<Vec<bool>>,
-) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+) needs { http.Client, std.sys.Clock } {
     defer client.stop()
     if !before.is_empty() && !reaches(port, false, seen) { return }
     if !reaches(port, true, seen) { return }
@@ -223,7 +228,7 @@ fn drive_gateway(
 
 /// Waits up to 40 seconds for `/health` to report this gateway state, and notes it in `seen`.
 fn reaches(port: u16, connected: bool, seen: std.sync.Mutex<Vec<bool>>) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    needs { http.Client, std.sys.Clock } {
     let want = if connected { 200 } else { 503 }
     for _ in 0..2_000 {
         let got = fetch(port, "/health")
@@ -237,14 +242,12 @@ fn reaches(port: u16, connected: bool, seen: std.sync.Mutex<Vec<bool>>) -> bool
 }
 
 /// Status, content type and body. The status is 0 if there was no response.
-fn fetch(port: u16, path: str) -> (u16, str, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    provide { http.DnsLookup, http.ClientFetch(loopback_client_config()) } {
-        let request = http.ClientRequest.get("http://127.0.0.1:$port$path")
-            .with_timeout(http.ClientTimeout { total_ms: 5_000 })
-        let response = http.Client.execute(request) catch { e => return (0, "", "$e") }
-        let text = std.text.from_utf8_slice(response.body.view_of()) ?? "body is not UTF-8"
-        (response.status, response.headers.get("content-type") ?? "", text)
-    }
+fn fetch(port: u16, path: str) -> (u16, str, str) needs { http.Client } {
+    let request = http.ClientRequest.get("http://127.0.0.1:$port$path")
+        .with_timeout(http.ClientTimeout { total_ms: 5_000 })
+    let response = http.Client.execute(request) catch { e => return (0, "", "$e") }
+    let text = std.text.from_utf8_slice(response.body.view_of()) ?? "body is not UTF-8"
+    (response.status, response.headers.get("content-type") ?? "", text)
 }
 
 fn scratch_health_config(db: Scratch) -> sql.pg.PoolConfig fails { sql.Error } {

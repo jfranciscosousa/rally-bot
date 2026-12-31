@@ -33,7 +33,6 @@ priv layer RallyObserver: discord.Observer needs { std.Log } {
             .Dispatched { outcome, .. } => match outcome {
                 .Unknown => (.Debug, "Unknown Discord interaction"),
                 .Invalid(why) => (.Warn, invalid_interaction(why)),
-                .Blocked(_) => (.Debug, "Discord interaction did not meet its rules"),
                 .Failed { .. } => (.Error, "Discord interaction handler failed"),
                 .Handled | .Ignored => (.Trace, "Discord event handled"),
             },
@@ -52,6 +51,8 @@ priv layer RallyObserver: discord.Observer needs { std.Log } {
             .GaveUp { tries, .. } => (.Error, "Discord event dropped after $tries attempts"),
             .NotPublished { .. } => (.Error, "Could not publish Discord event to the store"),
             .StoreFailed(_) => (.Error, "Discord store failed"),
+            .BrokerFailed { .. } => (.Error, "Discord broker failed"),
+            .VoiceBehind { .. } => (.Warn, "Discord voice listener dropped packets"),
         }
         std.Log.log(level, "discord", msg)
     }

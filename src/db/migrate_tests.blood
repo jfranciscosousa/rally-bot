@@ -1,7 +1,7 @@
 namespace rally
 
 test "migration versions, names, and bytes match the pinned checksums" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let expected = std.sys.Fs.read_text("scripts/fixtures/migration-checksums.txt")?.lines()
         let actual = ["${m.version}|${m.name}|${sql.Migration.checksum(m.up)}" for m in migrations()]
         assert actual == expected
@@ -58,7 +58,7 @@ fn has_schema_migrations() -> bool needs { sql.Db } fails { sql.Error } {
 }
 
 test "an empty database is migrated, and a second start changes nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             assert migrate_database()? == 3
@@ -72,7 +72,7 @@ test "an empty database is migrated, and a second start changes nothing" {
 }
 
 test "a database that SQLx migrated is baselined and left unchanged" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             sqlx_database()?
@@ -89,7 +89,7 @@ test "a database that SQLx migrated is baselined and left unchanged" {
 }
 
 test "an empty schema_migrations from an interrupted start is filled" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             sqlx_database()?
@@ -113,7 +113,7 @@ fn expect_incomplete(successful: i64) needs { sql.Db } fails { sql.Error } {
 }
 
 test "an incomplete _sqlx_migrations fails and changes nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             sqlx_database()?
@@ -127,7 +127,7 @@ test "an incomplete _sqlx_migrations fails and changes nothing" {
 }
 
 test "a baseline that fails halfway records nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             sqlx_database()?
@@ -141,7 +141,7 @@ test "a baseline that fails halfway records nothing" {
 }
 
 test "a second migrator waits for the first" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             sql.tx(|mut tx: sql.Tx| -> () {

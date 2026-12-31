@@ -193,7 +193,7 @@ test "event posts and edits send the expected payloads for all statuses" {
         r##"{"components":[],"embeds":[{"color":15548997,"description":"**This event was cancelled. It will not happen.**","fields":[{"inline":false,"name":"Was planned for","value":"~~<t:1800000000:F>~~"},{"inline":false,"name":"Created by","value":"<@3>"}],"footer":{"text":"Cancelled"},"title":"❌ CANCELLED: ~~Raid \"night\" **bold** <@9> \\ é🎲~~","type":"rich"}]}"##,
     ]
     let channel = discord.ChannelId.new(2)
-    provide { discord.Live } {
+    provide { discord.Live, tls.Disabled } {
         let fake = discord.Fake.new()?
         defer fake.close()
         for i in 0..3 {

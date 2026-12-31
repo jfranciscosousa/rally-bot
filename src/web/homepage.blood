@@ -17,15 +17,18 @@ pub fn bot_permissions() -> discord.Permissions {
 /// The homepage with the invite link of this application. It uses no JavaScript.
 pub fn homepage(application_id: discord.ApplicationId) -> str {
     let invite_url = "https://discord.com/oauth2/authorize?client_id=$application_id&integration_type=0&scope=bot%20applications.commands&permissions=${bot_permissions().bits}"
-    let head = web.Head.new("Rally – plan events on Discord")
-    head.description = "Rally is a Discord bot that helps your group plan events. RSVP with buttons, get reminders, and talk in a thread for each event."
-    head.color_scheme = "light dark"
-    head.view_transitions = false
-    head.favicon_svg("/favicon.svg")
-    head.style(STYLE)
+    let head = web.Head {
+        title: "Rally – plan events on Discord",
+        description: "Rally is a Discord bot that helps your group plan events. RSVP with buttons, get reminders, and talk in a thread for each event.",
+        color_scheme: "light dark",
+        icons: web.Icons { svg: "/favicon.svg" },
+        more: [web.Head.Tag { kind: "style", attrs: [], body: STYLE }],
+    }
+    web.page(head) { v => draw_homepage(mut v, invite_url) }
+}
 
-    let page = web.View.new<web.NoMsg>()
-    page.main_el { v =>
+priv fn draw_homepage(mut v: web.View<()>, invite_url: str) {
+    v.main { v =>
         v.div { v =>
             v.class("logo")
             v.text("Rally")
@@ -40,7 +43,7 @@ pub fn homepage(application_id: discord.ApplicationId) -> str {
             v.class("lead")
             v.text("Rally helps your Discord server plan events. Members RSVP with a button. Every event gets its own thread and a reminder.")
         }
-        v.a(invite_url) { v =>
+        v.link(invite_url) { v =>
             v.class("cta")
             v.text("Add Rally to Discord →")
         }
@@ -48,10 +51,9 @@ pub fn homepage(application_id: discord.ApplicationId) -> str {
         commands(mut v)
         v.footer { v => v.text("Rally only asks for the permissions it needs to post events and manage event threads.") }
     }
-    web.Document.render(web.Document.from_view(move head, page))
 }
 
-priv fn get_started(mut v: web.View<web.NoMsg>) {
+priv fn get_started(mut v: web.View<()>) {
     v.h2 { v => v.text("Get started") }
     v.ol { v =>
         v.li { v =>
@@ -83,7 +85,7 @@ priv fn get_started(mut v: web.View<web.NoMsg>) {
     }
 }
 
-priv fn commands(mut v: web.View<web.NoMsg>) {
+priv fn commands(mut v: web.View<()>) {
     v.h2 { v => v.text("Commands") }
     v.ul { v =>
         command(mut v, "/event", "Create an event.")
@@ -92,7 +94,7 @@ priv fn commands(mut v: web.View<web.NoMsg>) {
     }
 }
 
-priv fn command(mut v: web.View<web.NoMsg>, name: str, help: str) {
+priv fn command(mut v: web.View<()>, name: str, help: str) {
     v.li { v =>
         v.code { v => v.text(name) }
         v.text(help)

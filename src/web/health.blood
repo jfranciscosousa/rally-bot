@@ -30,14 +30,14 @@ pub fn tasks_answer() -> bool needs { std.tasks.Tasks, std.Log } {
 
 /// True if `SELECT 1` succeeds within 2 seconds. A reused connection stays open.
 pub fn database_answers(pool: sql.pg.Pool) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log, std.tasks.Tasks } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, std.Log, std.tasks.Tasks } {
     try { with_timeout(std.time.millis(HEALTH_DB_TIMEOUT_MS.to_i64())) { select_one(pool) } } catch {
         std.tasks.Timeout {} => { std.Log.warn("Health check database query timed out"); false },
     }
 }
 
 priv fn select_one(pool: sql.pg.Pool) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.Log } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, std.Log } {
     let lease = pool.acquire() catch {
         e => {
             std.Log.warn("Health check: no database connection: $e")

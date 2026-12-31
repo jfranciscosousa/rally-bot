@@ -212,7 +212,7 @@ test "the ics file and the Google link preserve exact escaping" {
 // A reply to a new deferred message can omit empty lists, the attachment description and
 // `allowed_mentions` when the text does not mention anyone. The attachment slot ID can be text.
 test "calendar replies send the expected deferred response payloads" {
-    provide { discord.Live } {
+    provide { discord.Live, tls.Disabled } {
         let event = calendar_event()
         assert_same_reply(export_reply(event, discord.ChannelId.new(2), discord.MessageId.new(3)), r##"{"attachments":[{"description":null,"filename":"rally-event-42.ics","id":0}],"components":[{"components":[{"disabled":false,"label":"Google Calendar","style":5,"type":2,"url":"https://calendar.google.com/calendar/render?action=TEMPLATE&text=Games+%26+pizza%2C+%F0%9F%8E%B2&dates=20270314T063000Z%2F20270314T080000Z&details=Bring+dice%3B+%0D%0Anot+cards%5Ctokens%0A%0Ahttps%3A%2F%2Fdiscord.com%2Fchannels%2F1%2F2%2F3&location=Room+%232"}],"type":1}],"content":"**Add to calendar** · <t:1805005800:F>\nOpen or import the attached `.ics` file in your calendar app.\nLater changes in Discord do not sync to your calendar.","embeds":[]}"##)?
         assert_same_reply(export_reply(event, discord.ChannelId.new(2), discord.MessageId.new(5)), r##"{"content":"Use this on a Rally event post.","embeds":[]}"##)?

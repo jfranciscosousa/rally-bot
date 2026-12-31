@@ -38,7 +38,7 @@ fn make(starts_at: std.time.Timestamp, duration: Option<i32>, reminder: Option<i
 }
 
 test "settings_defaults_and_patch" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -71,7 +71,7 @@ test "settings_defaults_and_patch" {
 }
 
 test "insert_get_round_trip" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -109,7 +109,7 @@ test "insert_get_round_trip" {
 }
 
 test "rsvp_upsert_and_cancelled" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -133,7 +133,7 @@ test "rsvp_upsert_and_cancelled" {
 }
 
 test "rsvp_cannot_write_to_another_server" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -147,7 +147,7 @@ test "rsvp_cannot_write_to_another_server" {
 }
 
 test "edit_clears_reminded_only_on_time_change" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -175,7 +175,7 @@ test "edit_clears_reminded_only_on_time_change" {
 }
 
 test "reminders_claim_once_and_skip_late" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -200,7 +200,7 @@ test "reminders_claim_once_and_skip_late" {
 }
 
 test "endings_respect_duration" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -222,7 +222,7 @@ test "endings_respect_duration" {
 }
 
 test "archives_skip_cancelled" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -248,7 +248,7 @@ fn set_up_thread(event_id: i64) needs { sql.Db } fails { sql.Error, DbError } {
 }
 
 test "missing_threads_claim_and_set" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -274,7 +274,7 @@ test "missing_threads_claim_and_set" {
 }
 
 test "list_upcoming_counts_going" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -308,7 +308,7 @@ fn markers(event_id: i64) -> str needs { sql.Db } fails { sql.Error } {
 }
 
 test "failed_conversion_rolls_back_claims" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -340,7 +340,7 @@ fn claim_then_fail(now: std.time.Timestamp) needs { sql.Db, std.sys.Fs } fails {
 }
 
 test "a failed transaction returns its claims" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -360,7 +360,7 @@ test "a failed transaction returns its claims" {
 }
 
 test "two claimers never get the same row" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -397,7 +397,7 @@ test "two claimers never get the same row" {
 }
 
 test "thread posts are claimed once and block an RSVP while locked" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -426,7 +426,7 @@ test "thread posts are claimed once and block an RSVP while locked" {
 }
 
 test "instants keep their microseconds" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             let _ = migrate_database()?
@@ -441,7 +441,7 @@ test "instants keep their microseconds" {
 }
 
 test "the pool replaces connections that Postgres closed" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         provide { sql.pg.Open(db.pool_config()?) } {
             sql.tx(|mut tx: sql.Tx| -> () {

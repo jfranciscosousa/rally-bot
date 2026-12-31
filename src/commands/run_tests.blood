@@ -12,7 +12,7 @@ priv fn other_server() -> discord.GuildId { discord.GuildId.new(999) }
 
 /// The closure of an event runs as its own task, so it cannot take `sql.Db` from outside, and it
 /// cannot wire a layer. `main` needs a helper like this one, which provides `sql.Db` from the pool.
-fn with_database(pool: sql.pg.Pool, ctx: discord.Context, event: CommandsUnderTest) -> Result<(), str> needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, Timezones } {
+fn with_database(pool: sql.pg.Pool, ctx: discord.Context, event: CommandsUnderTest) -> Result<(), str> needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, Timezones } {
     provide { sql.pg.Pooled(pool) } {
         try { on_command_under_test(ctx, event)? } catch { _ => return .Err("the handler failed") }
     }
@@ -20,16 +20,16 @@ fn with_database(pool: sql.pg.Pool, ctx: discord.Context, event: CommandsUnderTe
 }
 
 /// Runs a typed command as `main` will run it.
-fn run_command(fake: discord.Fake, pool: sql.pg.Pool, typed: str) -> discord.Outcome<str> needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, Timezones } fails { discord.Error } {
+fn run_command(fake: discord.Fake, pool: sql.pg.Pool, typed: str) -> discord.Outcome<str> needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, Timezones } fails { discord.Error } {
     fake.run(typed) { ctx, event => with_database(pool, ctx, event) }?
 }
 
-fn handle_event(fake: discord.Fake, pool: sql.pg.Pool, event: discord.Event) -> discord.Outcome<str> needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, Timezones } {
+fn handle_event(fake: discord.Fake, pool: sql.pg.Pool, event: discord.Event) -> discord.Outcome<str> needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, Timezones } {
     fake.handle(event) { ctx, read => with_database(pool, ctx, read) }
 }
 
 /// Lets the bot handle the command as an administrator, and returns its ephemeral answer.
-fn run_as_admin(fake: discord.Fake, pool: sql.pg.Pool, typed: str) -> str needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, Timezones } fails { discord.Error } {
+fn run_as_admin(fake: discord.Fake, pool: sql.pg.Pool, typed: str) -> str needs { discord.Io, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto, Timezones } fails { discord.Error } {
     fake.allow([.Administrator])
     assert run_command(fake, pool, typed)? is .Handled
     let reply = fake.reply()
@@ -56,7 +56,7 @@ priv fn requests_to(fake: discord.Fake, route: str) -> u64 {
 }
 
 test "/settings refuses a person who is not an administrator" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -78,7 +78,7 @@ test "/settings refuses a person who is not an administrator" {
 }
 
 test "/settings without options shows the settings and creates the defaults" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -96,7 +96,7 @@ test "/settings without options shows the settings and creates the defaults" {
 }
 
 test "/settings saves the timezone and each reminder, and keeps the rest" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -122,7 +122,7 @@ test "/settings saves the timezone and each reminder, and keeps the rest" {
 }
 
 test "/settings saves a channel that Rally has full access to" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -151,7 +151,7 @@ test "/settings saves a channel that Rally has full access to" {
 }
 
 test "/settings names the missing permissions and changes nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -179,7 +179,7 @@ test "/settings names the missing permissions and changes nothing" {
 }
 
 test "/settings reports a hidden channel and changes nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -203,7 +203,7 @@ test "/settings reports a hidden channel and changes nothing" {
 }
 
 test "/settings fails on another Discord error and changes nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -222,7 +222,7 @@ test "/settings fails on another Discord error and changes nothing" {
 }
 
 test "/settings rejects an unknown timezone and changes nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -244,7 +244,7 @@ test "/settings rejects an unknown timezone and changes nothing" {
 }
 
 test "/settings changes only its own server" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -286,7 +286,7 @@ priv fn line(event: Event, title: str, going: u64, message: i64) -> str {
 }
 
 test "/events reports an empty list, without the events of another server" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -306,7 +306,7 @@ test "/events reports an empty list, without the events of another server" {
 }
 
 test "/events lists ten events of this server in start order, and pings nobody" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -354,7 +354,7 @@ priv fn by_message(a: str, b: str) -> Ordering {
 }
 
 test "/events says so when the database fails" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()
@@ -372,7 +372,7 @@ test "/events says so when the database fails" {
 }
 
 test "the timezone option suggests names" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         let db = Scratch.create()?
         let pool = sql.pg.Pool.open(db.pool_config()?)?
         defer pool.close()

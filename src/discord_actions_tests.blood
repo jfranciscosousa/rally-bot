@@ -31,7 +31,7 @@ fn requests(api: discord.rest.FakeApi) -> Vec<str> {
 }
 
 test "the live layer sends the expected Discord requests" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         provide { discord.Live } {
             let api = discord.rest.FakeApi.new()
             defer discord.rest.FakeApi.close(move api)
@@ -84,7 +84,7 @@ test "the live layer sends the expected Discord requests" {
 }
 
 test "the live layer reports Discord's refusals" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live } {
         provide { discord.Live } {
             let api = discord.rest.FakeApi.new()
             defer discord.rest.FakeApi.close(move api)
@@ -118,7 +118,7 @@ test "the live layer reports Discord's refusals" {
 }
 
 test "a real request without an answer is cancelled and does not block the other jobs" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { std.sys.Host, tls.Disabled, crypto.awslc.Sys, crypto.awslc.Live, std.Log.Null } {
         let db = migrated()?
         // It accepts connections in its backlog and never answers.
         let server: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?

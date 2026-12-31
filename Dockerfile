@@ -1,7 +1,7 @@
 # Builder and runtime use the same Debian release, so that glibc matches.
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS builder
-ARG BLOOD_VERSION=0.0.25
-ARG BLOOD_SHA256=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+ARG BLOOD_VERSION=0.0.28
+ARG BLOOD_SHA256=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates clang-16 curl git libc6-dev \
     && rm -rf /var/lib/apt/lists/*
