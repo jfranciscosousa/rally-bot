@@ -8,9 +8,9 @@ priv layer JsonStdout(min: std.log.Level): std.Log needs { std.sys.Clock, std.sy
     fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= min.severity() }
 
     fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
-        let line = log.format_jsonl(log.OwnedRecord {
+        let line = log.format_jsonl(std.log.Record {
             kind: .Event, level, target: target.clone(), ts_ns: std.sys.Clock.wall().ns, ctx,
-            msg: msg.clone(), fields: log.own_fields(fields), parent_id: .None, duration_ns: 0, status: .Unset,
+            msg: msg.clone(), fields: std.log.own_fields(fields), parent_id: .None, duration_ns: 0, status: .Unset,
         })
         output.with { mut _guard =>
             std.sys.Stdio.write_out_no_sigpipe(line) catch {

@@ -4,9 +4,9 @@ These instructions apply to people and coding agents. See [README.md](README.md)
 
 Rally is a Discord bot that helps a group plan events. One instance serves many servers. The goal is a small, reliable bot that is simple to run and maintain.
 
-Rally runs on [Blood](https://github.com/anomalyco/blood) 0.0.28, a new language that is still pre-alpha. Do not guess its syntax or its library functions. See [Look things up](#look-things-up).
+Rally runs on [Blood](https://github.com/anomalyco/blood) 0.0.30, a new language that is still pre-alpha. Do not guess its syntax or its library functions. See [Look things up](#look-things-up).
 
-Stack: Blood, [discord.blood](https://github.com/infinitytmbots/discord.blood) 0.7.0, PostgreSQL 18 with `sql.pg`, `time`, `http`, and [blood-web](https://github.com/anomalyco/blood-web) (HTML rendering only).
+Stack: Blood, [discord.blood](https://github.com/infinitytmbots/discord.blood) 0.7.1, PostgreSQL 18 with `sql.pg`, `time`, `http`, and [blood-web](https://github.com/anomalyco/blood-web) (HTML rendering only).
 
 See [maintenance notes](docs/maintenance.md) for dependency and deployment details.
 
@@ -60,7 +60,7 @@ All code is in the namespace `rally`. Tests are in sibling `*_tests.blood` files
 
 - `blood guide list` lists the language topics. `blood guide std` lists the standard library.
 - `blood map --sig 'discord.Context.*'` shows signatures. `blood show --docs NAME` shows one item.
-- Read the skills at the pinned versions: [Blood](https://github.com/anomalyco/blood/blob/v0.0.28/skills/blood/SKILL.md) and [discord.blood](https://github.com/infinitytmbots/discord.blood/blob/v0.7.0/skills/discord-blood/SKILL.md).
+- Read the skills at the pinned versions: [Blood](https://github.com/anomalyco/blood/blob/v0.0.30/skills/blood/SKILL.md) and [discord.blood](https://github.com/infinitytmbots/discord.blood/blob/v0.7.1/skills/discord-blood/SKILL.md).
 
 ## Set up
 

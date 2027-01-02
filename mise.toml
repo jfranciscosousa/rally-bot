@@ -1,5 +1,5 @@
 [tools]
-"github:anomalyco/blood" = "0.0.28"
+"github:anomalyco/blood" = "0.0.30"
 postgres = "18.7"
 
 [env]

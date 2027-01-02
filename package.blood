@@ -3,23 +3,23 @@ Package {
     name: "rally"
     version: "0.1.0"
     entry: "rally.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep {
             name: "discord"
-            source: .Git { url: "https://github.com/infinitytmbots/discord.blood", tag: "v0.7.0", path: "discord" }
+            source: .Git { url: "https://github.com/infinitytmbots/discord.blood", tag: "v0.7.1", path: "discord" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
         Dep {
             name: "discord.kit"
-            source: .Git { url: "https://github.com/infinitytmbots/discord.blood", tag: "v0.7.0", path: "kit" }
+            source: .Git { url: "https://github.com/infinitytmbots/discord.blood", tag: "v0.7.1", path: "kit" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
         Dep { name: "crypto", source: .Blood }
-        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true }
+        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true, caps: [.Random] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
@@ -28,7 +28,7 @@ Package {
         // Experimental upstream, so it is pinned to a commit.
         Dep {
             name: "web"
-            source: .Git { url: "https://github.com/anomalyco/blood-web", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web" }
+            source: .Git { url: "https://github.com/anomalyco/blood-web", rev: "41bca676b35717eb4745baa8f4f6821b925fdbae", path: "pkg/web" }
             caps: []
         }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
